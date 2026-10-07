@@ -168,6 +168,34 @@ func (v *SparkApplicationValidator) validateSpec(ctx context.Context, app *v1bet
 		return err
 	}
 
+	if err := validateGPU(&app.Spec, field.NewPath("spec")); err != nil {
+		return err
+	}
+
+	return nil
+}
+
+// validateGPU rejects a driver or executor GPU spec with an empty name or a non-positive quantity.
+// The mutating webhook skips such a spec without an error, so the pod would silently run without a GPU.
+func validateGPU(spec *v1beta2.SparkApplicationSpec, path *field.Path) error {
+	roles := []struct {
+		field string
+		gpu   *v1beta2.GPUSpec
+	}{
+		{field: "driver", gpu: spec.Driver.GPU},
+		{field: "executor", gpu: spec.Executor.GPU},
+	}
+	for _, role := range roles {
+		if role.gpu == nil {
+			continue
+		}
+		if role.gpu.Name == "" {
+			return fmt.Errorf("%s must not be empty", path.Child(role.field, "gpu", "name"))
+		}
+		if role.gpu.Quantity <= 0 {
+			return fmt.Errorf("%s must be positive, got %d", path.Child(role.field, "gpu", "quantity"), role.gpu.Quantity)
+		}
+	}
 	return nil
 }
 
