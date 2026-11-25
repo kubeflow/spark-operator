@@ -333,3 +333,13 @@ tests:
     - equal:
         path: spec.template.spec.containers[0].securityContext.readOnlyRootFilesystem
         value: true
+
+- it: Should use `namespaceOverride` for the hook Job if set
+  set:
+    namespaceOverride: spark-operator-system
+    hook:
+      upgradeCrd: true
+  asserts:
+  - equal:
+      path: metadata.namespace
+      value: spark-operator-system
