@@ -31,6 +31,7 @@ import (
 
 	"github.com/kubeflow/spark-operator/v2/api/v1beta2"
 	"github.com/kubeflow/spark-operator/v2/pkg/common"
+	"github.com/kubeflow/spark-operator/v2/pkg/features"
 )
 
 func TestIsWebhookPatchedFieldsOnlyChange(t *testing.T) {
@@ -740,11 +741,11 @@ func TestSparkPodEventFilter_Update(t *testing.T) {
 			}
 			fakeClient := builder.Build()
 
+			features.SetFeatureGateDuringTest(t, features.ExecutorCounts, !tt.noExecutorCounts)
 			filter, err := newSparkPodEventFilter(fakeClient, tt.namespaces, tt.namespaceSelector)
 			if err != nil {
 				t.Fatalf("newSparkPodEventFilter() unexpected error: %v", err)
 			}
-			filter.executorCounts = !tt.noExecutorCounts
 
 			e := event.UpdateEvent{ObjectOld: tt.oldPod, ObjectNew: tt.newPod}
 			result := filter.Update(e)

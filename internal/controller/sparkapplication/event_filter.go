@@ -59,7 +59,7 @@ func newSparkPodEventFilter(client client.Client, namespaces []string, namespace
 		client:           client,
 		namespaceMatcher: matcher,
 		logger:           log.Log.WithName("spark-pod-event-filter"),
-		executorCounts:   true,
+		executorCounts:   features.Enabled(features.ExecutorCounts),
 	}, nil
 }
 

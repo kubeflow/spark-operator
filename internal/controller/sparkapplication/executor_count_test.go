@@ -34,6 +34,7 @@ import (
 
 	"github.com/kubeflow/spark-operator/v2/api/v1beta2"
 	"github.com/kubeflow/spark-operator/v2/pkg/common"
+	"github.com/kubeflow/spark-operator/v2/pkg/features"
 )
 
 const executorCountSubmissionID = "sub-1"
@@ -62,6 +63,7 @@ func readyExecutorPod(appName string, id int) *corev1.Pod {
 
 func newExecutorCountReconciler(t *testing.T, maxTracked int, pods ...*corev1.Pod) *Reconciler {
 	t.Helper()
+	features.SetFeatureGateDuringTest(t, features.ExecutorCounts, true)
 	scheme := runtime.NewScheme()
 	require.NoError(t, corev1.AddToScheme(scheme))
 	objs := make([]client.Object, 0, len(pods))
@@ -71,7 +73,7 @@ func newExecutorCountReconciler(t *testing.T, maxTracked int, pods ...*corev1.Po
 	return &Reconciler{
 		client:   fake.NewClientBuilder().WithScheme(scheme).WithObjects(objs...).Build(),
 		recorder: events.NewFakeRecorder(100),
-		options:  Options{MaxTrackedExecutorPerApp: maxTracked, EnableExecutorCounts: true},
+		options:  Options{MaxTrackedExecutorPerApp: maxTracked},
 	}
 }
 
@@ -148,10 +150,10 @@ func TestUpdateExecutorCountsLeavesThemUnsetWithoutExecutors(t *testing.T) {
 }
 
 func TestExecutorCountsDisabled(t *testing.T) {
-	// With the counts disabled, status.executors is left unset, and counts recorded before they were
-	// disabled are cleared, so that they do not look current to a consumer.
+	// With the ExecutorCounts feature gate disabled, status.executors is left unset, and counts
+	// recorded while it was enabled are cleared, so that they do not look current to a consumer.
 	r := newExecutorCountReconciler(t, 1000, readyExecutorPod("app", 1), readyExecutorPod("app", 2))
-	r.options.EnableExecutorCounts = false
+	features.SetFeatureGateDuringTest(t, features.ExecutorCounts, false)
 	app := runningApp("app")
 	app.Status.Executors = &v1beta2.ExecutorStatus{SubmissionID: executorCountSubmissionID, Active: 5, Ready: 4, MaxExecutorID: 7}
 
@@ -222,7 +224,8 @@ func newDeletingExecutorReconciler(t *testing.T, app *v1beta2.SparkApplication) 
 		WithObjects(app, driver, executor).
 		Build()
 	require.NoError(t, c.Delete(context.Background(), executor))
-	r := &Reconciler{client: c, recorder: events.NewFakeRecorder(100), options: Options{MaxTrackedExecutorPerApp: 1000, EnableExecutorCounts: true}}
+	features.SetFeatureGateDuringTest(t, features.ExecutorCounts, true)
+	r := &Reconciler{client: c, recorder: events.NewFakeRecorder(100), options: Options{MaxTrackedExecutorPerApp: 1000}}
 	return r, c, executor
 }
 

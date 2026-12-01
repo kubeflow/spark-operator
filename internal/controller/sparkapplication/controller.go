@@ -52,6 +52,7 @@ import (
 	"github.com/kubeflow/spark-operator/v2/internal/scheduler/volcano"
 	"github.com/kubeflow/spark-operator/v2/internal/scheduler/yunikorn"
 	"github.com/kubeflow/spark-operator/v2/pkg/common"
+	"github.com/kubeflow/spark-operator/v2/pkg/features"
 	"github.com/kubeflow/spark-operator/v2/pkg/util"
 )
 
@@ -74,11 +75,6 @@ type Options struct {
 	SparkExecutorMetrics    *metrics.SparkExecutorMetrics
 
 	MaxTrackedExecutorPerApp int
-
-	// EnableExecutorCounts records the executor counts in status.executors. When false,
-	// status.executors is left unset, and executor pod updates that keep their phase do not
-	// trigger a reconcile.
-	EnableExecutorCounts bool
 
 	// EnableDriverPDB gates creation of a PodDisruptionBudget for the driver pod.
 	// When false, the reconciler will not create or delete a PDB regardless of
@@ -288,9 +284,7 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager, options controller.Optio
 	if err != nil {
 		return fmt.Errorf("failed to create spark pod event filter: %v", err)
 	}
-	podEventFilter.executorCounts = r.options.EnableExecutorCounts
 	podEventHandler := NewSparkPodEventHandler(mgr.GetClient(), r.options.SparkExecutorMetrics)
-	podEventHandler.executorCounts = r.options.EnableExecutorCounts
 
 	appEventFilter, err := NewSparkApplicationEventFilter(
 		mgr.GetClient(),
@@ -1297,7 +1291,7 @@ func (r *Reconciler) updateExecutorStateAndCounts(ctx context.Context, app *v1be
 // refreshExecutorCounts lists the executor pods of the application and updates status.executors
 // from them.
 func (r *Reconciler) refreshExecutorCounts(ctx context.Context, app *v1beta2.SparkApplication) error {
-	if !r.options.EnableExecutorCounts {
+	if !features.Enabled(features.ExecutorCounts) {
 		app.Status.Executors = nil
 		return nil
 	}
@@ -1310,10 +1304,10 @@ func (r *Reconciler) refreshExecutorCounts(ctx context.Context, app *v1beta2.Spa
 }
 
 // updateExecutorCountsIfEnabled updates status.executors from the executor pods, or clears it
-// when the executor counts are disabled, so that counts recorded before they were disabled do not
+// when the ExecutorCounts feature gate is disabled, so that counts recorded before they were disabled do not
 // look current to a consumer.
 func (r *Reconciler) updateExecutorCountsIfEnabled(app *v1beta2.SparkApplication, pods []corev1.Pod) {
-	if !r.options.EnableExecutorCounts {
+	if !features.Enabled(features.ExecutorCounts) {
 		app.Status.Executors = nil
 		return
 	}

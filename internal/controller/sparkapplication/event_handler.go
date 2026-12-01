@@ -31,6 +31,7 @@ import (
 	"github.com/kubeflow/spark-operator/v2/api/v1beta2"
 	"github.com/kubeflow/spark-operator/v2/internal/metrics"
 	"github.com/kubeflow/spark-operator/v2/pkg/common"
+	"github.com/kubeflow/spark-operator/v2/pkg/features"
 	"github.com/kubeflow/spark-operator/v2/pkg/util"
 )
 
@@ -51,7 +52,7 @@ func NewSparkPodEventHandler(client client.Client, metrics *metrics.SparkExecuto
 	handler := &SparkPodEventHandler{
 		client:         client,
 		metrics:        metrics,
-		executorCounts: true,
+		executorCounts: features.Enabled(features.ExecutorCounts),
 	}
 	return handler
 }

@@ -58,6 +58,16 @@ const (
 	// owner: @dineshkumar181094
 	// alpha: v2.6.0
 	DefaultTimeToLive featuregate.Feature = "DefaultTimeToLive"
+
+	// ExecutorCounts enables recording the executor counts of each SparkApplication's current
+	// submission in status.executors (active, terminating, ready and the highest executor ID),
+	// computed from its executor pods. When disabled, status.executors is left unset (and cleared
+	// if it was recorded before), and executor pod updates that keep their phase do not trigger a
+	// reconcile. See https://github.com/kubeflow/spark-operator/issues/3282.
+	//
+	// owner: @Pradeep39
+	// alpha: v2.7.0
+	ExecutorCounts featuregate.Feature = "ExecutorCounts"
 )
 
 // To add a new feature gate, follow these steps:
@@ -102,6 +112,8 @@ var defaultFeatureGates = map[featuregate.Feature]featuregate.FeatureSpec{
 	RestSubmitter: {Default: false, PreRelease: featuregate.Alpha},
 
 	DefaultTimeToLive: {Default: false, PreRelease: featuregate.Alpha},
+
+	ExecutorCounts: {Default: false, PreRelease: featuregate.Alpha},
 }
 
 // SetFeatureGateDuringTest sets the specified feature gate to the specified value during a test.
