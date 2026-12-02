@@ -27,6 +27,7 @@ import (
 	metav1validation "k8s.io/apimachinery/pkg/apis/meta/v1/validation"
 	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/apimachinery/pkg/util/validation/field"
+	netutils "k8s.io/utils/net"
 
 	"github.com/kubeflow/spark-operator/v2/api/v1beta2"
 	"github.com/kubeflow/spark-operator/v2/pkg/common"
@@ -63,7 +64,8 @@ func validateSparkUIPort(sparkConf map[string]string, path *field.Path) field.Er
 		return nil
 	}
 	path = path.Key(common.SparkUIPortKey)
-	port, err := strconv.Atoi(value)
+	// Spark trims surrounding whitespace from integer configuration values.
+	port, err := strconv.Atoi(strings.TrimSpace(value))
 	if err != nil {
 		return field.ErrorList{field.Invalid(path, value, "must be an integer")}
 	}
@@ -92,6 +94,29 @@ func validateServiceFields(path *field.Path, port *int32, portName *string, serv
 	}
 	errs = append(errs, metav1validation.ValidateLabels(labels, path.Child("serviceLabels"))...)
 	errs = append(errs, apivalidation.ValidateAnnotations(annotations, path.Child("serviceAnnotations"))...)
+	errs = append(errs, validateSourceRangesAnnotation(path.Child("serviceAnnotations"), serviceType, annotations)...)
+	return errs
+}
+
+// validateSourceRangesAnnotation applies the API server's rule for the load balancer source ranges annotation, since the controller never sets spec.loadBalancerSourceRanges.
+func validateSourceRangesAnnotation(path *field.Path, serviceType *corev1.ServiceType, annotations map[string]string) field.ErrorList {
+	value, ok := annotations[corev1.AnnotationLoadBalancerSourceRangesKey]
+	if !ok {
+		return nil
+	}
+	path = path.Key(corev1.AnnotationLoadBalancerSourceRangesKey)
+	var errs field.ErrorList
+	if serviceType == nil || *serviceType != corev1.ServiceTypeLoadBalancer {
+		errs = append(errs, field.Forbidden(path, "may only be used when serviceType is LoadBalancer"))
+	}
+	if value = strings.TrimSpace(value); value != "" {
+		for _, cidr := range strings.Split(value, ",") {
+			if _, _, err := netutils.ParseCIDRSloppy(strings.TrimSpace(cidr)); err != nil {
+				errs = append(errs, field.Invalid(path, value, "must be a comma-separated list of CIDRs"))
+				break
+			}
+		}
+	}
 	return errs
 }
 

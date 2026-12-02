@@ -699,6 +699,8 @@ func TestSparkApplicationValidatorValidateCreate_ServiceOptions(t *testing.T) {
 	externalName := corev1.ServiceTypeExternalName
 	nodePort := corev1.ServiceTypeNodePort
 	emptyType := corev1.ServiceType("")
+	loadBalancer := corev1.ServiceTypeLoadBalancer
+	sourceRanges := corev1.AnnotationLoadBalancerSourceRangesKey
 
 	tests := []struct {
 		name      string
@@ -796,6 +798,40 @@ func TestSparkApplicationValidatorValidateCreate_ServiceOptions(t *testing.T) {
 			name:      "spark.ui.port not an integer",
 			sparkConf: map[string]string{"spark.ui.port": "ui"},
 			wantError: "spec.sparkConf[spark.ui.port]",
+		},
+		{
+			name:      "spark.ui.port with surrounding whitespace",
+			sparkConf: map[string]string{"spark.ui.port": " 4041 "},
+		},
+		{
+			name: "sparkUIOptions source ranges annotation on a LoadBalancer Service",
+			ui: &v1beta2.SparkUIConfiguration{
+				ServiceType:        &loadBalancer,
+				ServiceAnnotations: map[string]string{sourceRanges: "10.0.0.0/8, 192.168.0.0/16"},
+			},
+		},
+		{
+			name:      "sparkUIOptions source ranges annotation on the default ClusterIP Service",
+			ui:        &v1beta2.SparkUIConfiguration{ServiceAnnotations: map[string]string{sourceRanges: "10.0.0.0/8"}},
+			wantError: "spec.sparkUIOptions.serviceAnnotations[service.beta.kubernetes.io/load-balancer-source-ranges]",
+		},
+		{
+			name: "sparkUIOptions source ranges annotation with an invalid CIDR",
+			ui: &v1beta2.SparkUIConfiguration{
+				ServiceType:        &loadBalancer,
+				ServiceAnnotations: map[string]string{sourceRanges: "10.0.0.0/8,not-a-cidr"},
+			},
+			wantError: "spec.sparkUIOptions.serviceAnnotations[service.beta.kubernetes.io/load-balancer-source-ranges]",
+		},
+		{
+			name: "driverIngressOptions source ranges annotation on the default ClusterIP Service",
+			ingress: []v1beta2.DriverIngressConfiguration{{
+				ServicePort:        ptr.To[int32](4040),
+				ServicePortName:    ptr.To("driver-ui"),
+				IngressURLFormat:   "http://spark",
+				ServiceAnnotations: map[string]string{sourceRanges: "10.0.0.0/8"},
+			}},
+			wantError: "spec.driverIngressOptions[0].serviceAnnotations[service.beta.kubernetes.io/load-balancer-source-ranges]",
 		},
 		{
 			name: "driverIngressOptions invalid ingressTLS host",
