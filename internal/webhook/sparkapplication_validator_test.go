@@ -24,6 +24,7 @@ import (
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -697,11 +698,13 @@ func TestSparkApplicationValidatorValidateCreate_ServiceOptions(t *testing.T) {
 	unknownType := corev1.ServiceType("Foo")
 	externalName := corev1.ServiceTypeExternalName
 	nodePort := corev1.ServiceTypeNodePort
+	emptyType := corev1.ServiceType("")
 
 	tests := []struct {
 		name      string
 		ui        *v1beta2.SparkUIConfiguration
 		ingress   []v1beta2.DriverIngressConfiguration
+		sparkConf map[string]string
 		wantError string
 	}{
 		{
@@ -745,6 +748,66 @@ func TestSparkApplicationValidatorValidateCreate_ServiceOptions(t *testing.T) {
 			wantError: "spec.sparkUIOptions.serviceAnnotations",
 		},
 		{
+			name: "sparkUIOptions empty serviceType is treated as unset",
+			ui:   &v1beta2.SparkUIConfiguration{ServiceType: &emptyType},
+		},
+		{
+			name: "valid sparkUIOptions ingress fields",
+			ui: &v1beta2.SparkUIConfiguration{
+				IngressAnnotations: map[string]string{"nginx.ingress.kubernetes.io/rewrite-target": "/"},
+				IngressTLS:         []networkingv1.IngressTLS{{Hosts: []string{"spark.example.com", "*.example.com"}, SecretName: "spark-tls"}},
+			},
+		},
+		{
+			name:      "sparkUIOptions invalid ingressAnnotations key",
+			ui:        &v1beta2.SparkUIConfiguration{IngressAnnotations: map[string]string{"bad key": "value"}},
+			wantError: "spec.sparkUIOptions.ingressAnnotations",
+		},
+		{
+			name:      "sparkUIOptions invalid ingressTLS host",
+			ui:        &v1beta2.SparkUIConfiguration{IngressTLS: []networkingv1.IngressTLS{{Hosts: []string{"Spark_UI.example.com"}}}},
+			wantError: "spec.sparkUIOptions.ingressTLS[0].hosts[0]",
+		},
+		{
+			name:      "sparkUIOptions invalid ingressTLS wildcard host",
+			ui:        &v1beta2.SparkUIConfiguration{IngressTLS: []networkingv1.IngressTLS{{Hosts: []string{"spark.*.example.com"}}}},
+			wantError: "spec.sparkUIOptions.ingressTLS[0].hosts[0]",
+		},
+		{
+			name:      "sparkUIOptions invalid ingressTLS secretName",
+			ui:        &v1beta2.SparkUIConfiguration{IngressTLS: []networkingv1.IngressTLS{{SecretName: "Spark_TLS"}}},
+			wantError: "spec.sparkUIOptions.ingressTLS[0].secretName",
+		},
+		{
+			name:      "valid spark.ui.port",
+			sparkConf: map[string]string{"spark.ui.port": "4041"},
+		},
+		{
+			name:      "spark.ui.port out of range",
+			sparkConf: map[string]string{"spark.ui.port": "70000"},
+			wantError: "spec.sparkConf[spark.ui.port]",
+		},
+		{
+			name:      "spark.ui.port zero",
+			sparkConf: map[string]string{"spark.ui.port": "0"},
+			wantError: "spec.sparkConf[spark.ui.port]",
+		},
+		{
+			name:      "spark.ui.port not an integer",
+			sparkConf: map[string]string{"spark.ui.port": "ui"},
+			wantError: "spec.sparkConf[spark.ui.port]",
+		},
+		{
+			name: "driverIngressOptions invalid ingressTLS host",
+			ingress: []v1beta2.DriverIngressConfiguration{{
+				ServicePort:      ptr.To[int32](4040),
+				ServicePortName:  ptr.To("driver-ui"),
+				IngressURLFormat: "http://spark",
+				IngressTLS:       []networkingv1.IngressTLS{{Hosts: []string{"-bad-.example.com"}}},
+			}},
+			wantError: "spec.driverIngressOptions[0].ingressTLS[0].hosts[0]",
+		},
+		{
 			name: "driverIngressOptions invalid servicePortName",
 			ingress: []v1beta2.DriverIngressConfiguration{{
 				ServicePort:      ptr.To[int32](4040),
@@ -771,6 +834,7 @@ func TestSparkApplicationValidatorValidateCreate_ServiceOptions(t *testing.T) {
 			app := newSparkApplication()
 			app.Spec.SparkUIOptions = tt.ui
 			app.Spec.DriverIngressOptions = tt.ingress
+			app.Spec.SparkConf = tt.sparkConf
 
 			_, err := validator.ValidateCreate(context.Background(), app)
 			if tt.wantError == "" {
