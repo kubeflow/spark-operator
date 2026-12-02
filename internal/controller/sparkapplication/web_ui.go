@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"net/url"
 	"strconv"
+	"strings"
 
 	networkingv1 "k8s.io/api/networking/v1"
 
@@ -119,7 +120,7 @@ func getWebUITargetPort(app *v1beta2.SparkApplication) (int32, error) {
 	if !ok {
 		return common.DefaultSparkWebUIPort, nil
 	}
-	port, err := strconv.ParseInt(portStr, 10, 32)
+	port, err := strconv.ParseInt(strings.TrimSpace(portStr), 10, 32)
 	if err != nil {
 		return common.DefaultSparkWebUIPort, nil
 	}
