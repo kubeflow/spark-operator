@@ -18,14 +18,18 @@ package webhook
 
 import (
 	"slices"
+	"strconv"
+	"strings"
 
 	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
 	apivalidation "k8s.io/apimachinery/pkg/api/validation"
 	metav1validation "k8s.io/apimachinery/pkg/apis/meta/v1/validation"
 	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 
 	"github.com/kubeflow/spark-operator/v2/api/v1beta2"
+	"github.com/kubeflow/spark-operator/v2/pkg/common"
 )
 
 // supportedServiceTypes are the Service types the controller can create, since it never sets spec.externalName.
@@ -35,16 +39,39 @@ var supportedServiceTypes = []corev1.ServiceType{
 	corev1.ServiceTypeLoadBalancer,
 }
 
-// validateServiceOptions rejects Service fields that the API server would refuse when the controller creates the web UI and driver ingress Services.
+// validateServiceOptions rejects web UI and driver ingress Service and Ingress fields that the API server would refuse when the controller creates those objects.
 func validateServiceOptions(spec *v1beta2.SparkApplicationSpec, root *field.Path) error {
 	var errs field.ErrorList
+	errs = append(errs, validateSparkUIPort(spec.SparkConf, root.Child("sparkConf"))...)
 	if ui := spec.SparkUIOptions; ui != nil {
-		errs = append(errs, validateServiceFields(root.Child("sparkUIOptions"), ui.ServicePort, ui.ServicePortName, ui.ServiceType, ui.ServiceLabels, ui.ServiceAnnotations)...)
+		path := root.Child("sparkUIOptions")
+		errs = append(errs, validateServiceFields(path, ui.ServicePort, ui.ServicePortName, ui.ServiceType, ui.ServiceLabels, ui.ServiceAnnotations)...)
+		errs = append(errs, validateIngressFields(path, ui.IngressAnnotations, ui.IngressTLS)...)
 	}
 	for i, opt := range spec.DriverIngressOptions {
-		errs = append(errs, validateServiceFields(root.Child("driverIngressOptions").Index(i), opt.ServicePort, opt.ServicePortName, opt.ServiceType, opt.ServiceLabels, opt.ServiceAnnotations)...)
+		path := root.Child("driverIngressOptions").Index(i)
+		errs = append(errs, validateServiceFields(path, opt.ServicePort, opt.ServicePortName, opt.ServiceType, opt.ServiceLabels, opt.ServiceAnnotations)...)
+		errs = append(errs, validateIngressFields(path, opt.IngressAnnotations, opt.IngressTLS)...)
 	}
 	return errs.ToAggregate()
+}
+
+// validateSparkUIPort checks spark.ui.port because the controller uses it as the web UI Service target port, and as the Service port when sparkUIOptions is unset.
+func validateSparkUIPort(sparkConf map[string]string, path *field.Path) field.ErrorList {
+	value, ok := sparkConf[common.SparkUIPortKey]
+	if !ok {
+		return nil
+	}
+	path = path.Key(common.SparkUIPortKey)
+	port, err := strconv.Atoi(value)
+	if err != nil {
+		return field.ErrorList{field.Invalid(path, value, "must be an integer")}
+	}
+	var errs field.ErrorList
+	for _, msg := range validation.IsValidPortNum(port) {
+		errs = append(errs, field.Invalid(path, value, msg))
+	}
+	return errs
 }
 
 func validateServiceFields(path *field.Path, port *int32, portName *string, serviceType *corev1.ServiceType, labels, annotations map[string]string) field.ErrorList {
@@ -59,10 +86,34 @@ func validateServiceFields(path *field.Path, port *int32, portName *string, serv
 			errs = append(errs, field.Invalid(path.Child("servicePortName"), *portName, msg))
 		}
 	}
-	if serviceType != nil && !slices.Contains(supportedServiceTypes, *serviceType) {
+	// The API server defaults an empty type to ClusterIP.
+	if serviceType != nil && *serviceType != "" && !slices.Contains(supportedServiceTypes, *serviceType) {
 		errs = append(errs, field.NotSupported(path.Child("serviceType"), *serviceType, supportedServiceTypes))
 	}
 	errs = append(errs, metav1validation.ValidateLabels(labels, path.Child("serviceLabels"))...)
 	errs = append(errs, apivalidation.ValidateAnnotations(annotations, path.Child("serviceAnnotations"))...)
+	return errs
+}
+
+// validateIngressFields mirrors the API server's Ingress annotation and spec.tls checks.
+func validateIngressFields(path *field.Path, annotations map[string]string, tls []networkingv1.IngressTLS) field.ErrorList {
+	errs := apivalidation.ValidateAnnotations(annotations, path.Child("ingressAnnotations"))
+	for i, t := range tls {
+		tlsPath := path.Child("ingressTLS").Index(i)
+		for j, host := range t.Hosts {
+			msgs := validation.IsDNS1123Subdomain(host)
+			if strings.Contains(host, "*") {
+				msgs = validation.IsWildcardDNS1123Subdomain(host)
+			}
+			for _, msg := range msgs {
+				errs = append(errs, field.Invalid(tlsPath.Child("hosts").Index(j), host, msg))
+			}
+		}
+		if t.SecretName != "" {
+			for _, msg := range apivalidation.NameIsDNSSubdomain(t.SecretName, false) {
+				errs = append(errs, field.Invalid(tlsPath.Child("secretName"), t.SecretName, msg))
+			}
+		}
+	}
 	return errs
 }

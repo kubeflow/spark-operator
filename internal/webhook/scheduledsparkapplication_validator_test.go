@@ -22,6 +22,7 @@ import (
 	"testing"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/utils/ptr"
 
 	"github.com/kubeflow/spark-operator/v2/api/v1beta2"
 	"github.com/kubeflow/spark-operator/v2/pkg/common"
@@ -191,6 +192,18 @@ func TestScheduledSparkApplicationValidatorValidateCreate_ConfigMapNames(t *test
 	_, err := validator.ValidateCreate(context.Background(), app)
 	if err == nil || !strings.Contains(err.Error(), `spec.template.driver.configMaps[0].name has invalid ConfigMap name "MY_CONFIG"`) {
 		t.Fatalf("expected an invalid ConfigMap name error, got %v", err)
+	}
+}
+
+func TestScheduledSparkApplicationValidatorValidateCreate_ServiceOptions(t *testing.T) {
+	validator := NewScheduledSparkApplicationValidator()
+
+	app := newScheduledSparkApplication()
+	app.Spec.Template.SparkUIOptions = &v1beta2.SparkUIConfiguration{ServicePortName: ptr.To("SparkUI")}
+
+	_, err := validator.ValidateCreate(context.Background(), app)
+	if err == nil || !strings.Contains(err.Error(), "spec.template.sparkUIOptions.servicePortName") {
+		t.Fatalf("expected an invalid servicePortName error, got %v", err)
 	}
 }
 
