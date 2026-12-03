@@ -1811,7 +1811,7 @@ var _ = Describe("SparkApplication Controller", func() {
 			Expect(app.Status.DeletionPollAttempts).To(Equal(int32(1)))
 		})
 
-		It("Should fall back to Requeue when OnFailureRetryInterval is not set", func() {
+		It("Should use the default retry interval when OnFailureRetryInterval is not set", func() {
 			By("Removing OnFailureRetryInterval from the SparkApplication")
 			app := &v1beta2.SparkApplication{}
 			Expect(k8sClient.Get(ctx, key, app)).NotTo(HaveOccurred())
@@ -1831,8 +1831,10 @@ var _ = Describe("SparkApplication Controller", func() {
 			result, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 			Expect(err).NotTo(HaveOccurred())
 
-			By("Checking that reconciliation falls back to immediate requeue")
-			Expect(result.Requeue).To(BeTrue())
+			By("Checking that reconciliation waits for the default retry interval instead of hot-looping")
+			Expect(result.Requeue).To(BeFalse())
+			Expect(result.RequeueAfter).To(BeNumerically(">", 0))
+			Expect(result.RequeueAfter).To(BeNumerically("<=", time.Duration(v1beta2.DefaultRestartPolicyRetryIntervalSeconds)*time.Second))
 
 			By("Checking that the SparkApplication remains in Suspended state")
 			Expect(k8sClient.Get(ctx, key, app)).NotTo(HaveOccurred())
@@ -2104,7 +2106,7 @@ var _ = Describe("SparkApplication Controller", func() {
 					)
 					result, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 					Expect(err).NotTo(HaveOccurred())
-					Expect(result.Requeue).To(BeFalse())
+					Expect(result.Requeue).To(BeTrue())
 
 					app := &v1beta2.SparkApplication{}
 					Expect(k8sClient.Get(ctx, key, app)).NotTo(HaveOccurred())
@@ -2158,7 +2160,7 @@ var _ = Describe("SparkApplication Controller", func() {
 					By("Reconciling the Suspended SparkApplication with Suspend=false")
 					result, err = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 					Expect(err).NotTo(HaveOccurred())
-					Expect(result.Requeue).To(BeFalse())
+					Expect(result.Requeue).To(BeTrue())
 					app = &v1beta2.SparkApplication{}
 					Expect(k8sClient.Get(ctx, key, app)).NotTo(HaveOccurred())
 					Expect(app.Status.AppState).To(BeEquivalentTo(v1beta2.ApplicationState{State: v1beta2.ApplicationStateResuming}))

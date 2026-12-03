@@ -901,6 +901,10 @@ func (r *Reconciler) reconcileSuspendedSparkApplication(ctx context.Context, req
 					app.Status.AppState = v1beta2.ApplicationState{
 						State: v1beta2.ApplicationStateResuming,
 					}
+					// Submission runs in reconcileResuming. Requeue explicitly so a
+					// watch event for this status write cannot be dropped and leave
+					// the application stuck in RESUMING.
+					result.Requeue = true
 				}
 			} else {
 				logger.Info("Resources associated with SparkApplication still exist, will retry")
