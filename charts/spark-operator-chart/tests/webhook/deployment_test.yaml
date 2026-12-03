@@ -140,7 +140,7 @@ tests:
       - contains:
           path: spec.template.spec.containers[?(@.name=="spark-operator-webhook")].args
           content: --zap-log-level=debug
-
+  
   - it: Should contain `--namespaces` arg if `spark.jobNamespaces` is set
     set:
       spark.jobNamespaces:
