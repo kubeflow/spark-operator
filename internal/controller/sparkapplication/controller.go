@@ -887,6 +887,11 @@ func (r *Reconciler) reconcileSuspendedSparkApplication(ctx context.Context, req
 				return err
 			}
 			if old.Status.AppState.State != v1beta2.ApplicationStateSuspended {
+				// A previous attempt in this retry may already have persisted RESUMING.
+				// Keep the requeue so reconcileResuming still submits the application.
+				if old.Status.AppState.State == v1beta2.ApplicationStateResuming && !ptr.Deref(old.Spec.Suspend, false) {
+					result.Requeue = true
+				}
 				return nil
 			}
 			app := old.DeepCopy()
