@@ -140,7 +140,7 @@ tests:
       - contains:
           path: spec.template.spec.containers[?(@.name=="spark-operator-webhook")].args
           content: --zap-log-level=debug
-
+  
   - it: Should contain `--namespaces` arg if `spark.jobNamespaces` is set
     set:
       spark.jobNamespaces:
@@ -556,6 +556,15 @@ tests:
       - equal:
           path: spec.template.spec.priorityClassName
           value: test-priority-class
+
+  - it: Should add schedulerName if `webhook.schedulerName` is set
+    set:
+      webhook:
+        schedulerName: test-scheduler
+    asserts:
+      - equal:
+          path: spec.template.spec.schedulerName
+          value: test-scheduler
 
   - it: Should add pod securityContext if `webhook.podSecurityContext` is set
     set:

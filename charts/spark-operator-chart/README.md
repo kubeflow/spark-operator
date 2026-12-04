@@ -1,6 +1,6 @@
 # spark-operator
 
-![Version: 2.5.0-rc.0](https://img.shields.io/badge/Version-2.5.0--rc.0-informational?style=flat-square) ![AppVersion: 2.5.0-rc.0](https://img.shields.io/badge/AppVersion-2.5.0--rc.0-informational?style=flat-square)
+![Version: 2.6.0](https://img.shields.io/badge/Version-2.6.0-informational?style=flat-square) ![AppVersion: 2.6.0](https://img.shields.io/badge/AppVersion-2.6.0-informational?style=flat-square)
 
 A Helm chart for Spark on Kubernetes operator.
 
@@ -61,6 +61,17 @@ helm upgrade [RELEASE_NAME] spark-operator/spark-operator [flags]
 
 See [helm upgrade](https://helm.sh/docs/helm/helm_upgrade) for command documentation.
 
+#### Upgrade note: the CRD upgrade hook now runs as non-root
+
+In chart versions after 2.6.0, the CRD upgrade hook Job (`hook.upgradeCrd: true`) runs with `runAsNonRoot: true` and `seccompProfile.type: RuntimeDefault`, and the `kubectl` hook image runs as UID `65534`.
+If `hook.image` resolves to an image whose default user is root — for example an older `kubectl` hook image pinned with `hook.image.tag`, or a custom or mirrored image without a numeric non-root `USER` — the kubelet refuses to start the hook container (`CreateContainerConfigError: container has runAsNonRoot and image will run as root`) and `helm install`/`helm upgrade` fails at the pre-install/pre-upgrade hook.
+
+To resolve this, do one of the following:
+
+- Use the hook image that matches the chart version (the default when `hook.image.tag` is unset), or rebuild your custom image with a numeric non-root `USER`.
+- Keep the image and run it as a non-root UID: `--set hook.securityContext.runAsUser=65534`.
+- As a last resort, `--set hook.securityContext.runAsNonRoot=false`. This does not pass the `restricted` Pod Security Standard.
+
 ### Uninstall the chart
 
 ```shell
@@ -95,6 +106,8 @@ See [helm uninstall](https://helm.sh/docs/helm/helm_uninstall) for command docum
 | hook.tolerations | list | `[]` | List of node taints to tolerate for the Helm hook Job. |
 | hook.labels | object | `{}` | Extra labels for the Helm hook Job pod. |
 | hook.annotations | object | `{}` | Extra annotations for the Helm hook Job pod. |
+| hook.podSecurityContext | object | `{}` | Security context for the Helm hook Job pod. |
+| hook.securityContext | object | `{"allowPrivilegeEscalation":false,"capabilities":{"drop":["ALL"]},"privileged":false,"readOnlyRootFilesystem":true,"runAsNonRoot":true,"seccompProfile":{"type":"RuntimeDefault"}}` | Security context for the Helm hook Job container. Keys left unset fall back to these hardened defaults; set a key explicitly (e.g. `runAsNonRoot: false`) to relax it. |
 | controller.replicas | int | `1` | Number of replicas of controller. |
 | controller.featureGates | list | `[{"enabled":false,"name":"PartialRestart"},{"enabled":false,"name":"LoadSparkDefaults"},{"enabled":false,"name":"RestSubmitter"},{"enabled":false,"name":"DefaultTimeToLive"}]` | Feature gates to enable or disable specific features. |
 | controller.revisionHistoryLimit | int | `10` | The number of old history to retain to allow rollback. |
@@ -136,6 +149,7 @@ See [helm uninstall](https://helm.sh/docs/helm/helm_uninstall) for command docum
 | controller.affinity | object | `{}` | Affinity for controller pods. |
 | controller.tolerations | list | `[]` | List of node taints to tolerate for controller pods. |
 | controller.priorityClassName | string | `""` | Priority class for controller pods. |
+| controller.schedulerName | string | `""` | Name of the scheduler used to schedule controller pods. If not specified, the default scheduler will be used. |
 | controller.podSecurityContext | object | `{"fsGroup":185}` | Security context for controller pods. |
 | controller.topologySpreadConstraints | list | `[]` | Topology spread constraints rely on node labels to identify the topology domain(s) that each Node is in. Ref: [Pod Topology Spread Constraints](https://kubernetes.io/docs/concepts/workloads/pods/pod-topology-spread-constraints/). The labelSelector field in topology spread constraint will be set to the selector labels for controller pods if not specified. |
 | controller.hostUsers | string | `nil` | Whether to use user namespace or not Kubernetes version 1.30 for feature beta (1.33 for GA) or higher is required with support from OS and OCI runtime ref: https://kubernetes.io/docs/concepts/workloads/pods/user-namespaces/ |
@@ -192,6 +206,7 @@ See [helm uninstall](https://helm.sh/docs/helm/helm_uninstall) for command docum
 | webhook.affinity | object | `{}` | Affinity for webhook pods. |
 | webhook.tolerations | list | `[]` | List of node taints to tolerate for webhook pods. |
 | webhook.priorityClassName | string | `""` | Priority class for webhook pods. |
+| webhook.schedulerName | string | `""` | Name of the scheduler used to schedule webhook pods. If not specified, the default scheduler will be used. |
 | webhook.podSecurityContext | object | `{"fsGroup":185}` | Security context for webhook pods. |
 | webhook.topologySpreadConstraints | list | `[]` | Topology spread constraints rely on node labels to identify the topology domain(s) that each Node is in. Ref: [Pod Topology Spread Constraints](https://kubernetes.io/docs/concepts/workloads/pods/pod-topology-spread-constraints/). The labelSelector field in topology spread constraint will be set to the selector labels for webhook pods if not specified. |
 | webhook.hostUsers | string | `nil` | Whether to use user namespace or not Kubernetes version 1.30 for feature beta (1.33 for GA) or higher is required with support from OS and OCI runtime ref: https://kubernetes.io/docs/concepts/workloads/pods/user-namespaces/ |

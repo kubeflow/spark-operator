@@ -325,12 +325,12 @@ func start() {
 
 	// Create the client rest config. Use kubeConfig if given, otherwise assume in-cluster.
 	cfg, err := ctrl.GetConfig()
-	cfg.WarningHandler = rest.NoWarnings{}
 	if err != nil {
 		logger.Error(err, "failed to get kube config")
 		os.Exit(1)
 	}
 
+	cfg.WarningHandler = rest.NoWarnings{}
 	cfg.QPS = kubeAPIQPS
 	cfg.Burst = kubeAPIBurst
 
@@ -338,6 +338,11 @@ func start() {
 	tlsOptions, err := operatortls.SetupTLS("metric", tlsMinVersion, tlsCipherSuites)
 	if err != nil {
 		logger.Error(err, "Failed to set up TLS")
+		os.Exit(1)
+	}
+	extraMetricsHandlers, err := metrics.ExtraHandlers(metricsEndpoint)
+	if err != nil {
+		logger.Error(err, "Failed to set up metrics endpoint")
 		os.Exit(1)
 	}
 	mgr, err := ctrl.NewManager(cfg, ctrl.Options{
@@ -357,6 +362,7 @@ func start() {
 			BindAddress:   metricsBindAddress,
 			SecureServing: secureMetrics,
 			TLSOpts:       tlsOptions,
+			ExtraHandlers: extraMetricsHandlers,
 		},
 		WebhookServer: ctrlwebhook.NewServer(ctrlwebhook.Options{
 			TLSOpts: tlsOptions,
