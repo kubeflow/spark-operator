@@ -49,4 +49,4 @@ spec:
   timeToLiveSeconds: 3600
 ```
 
-Note that this feature requires that informer cache resync to be enabled, which is true by default with a resync internal of 30 seconds. You can change the resync interval by setting the flag `-resync-interval=<interval>`.
+After the application terminates, the controller requeues it for the remaining TTL and deletes it once the TTL has passed, so no extra configuration is needed.
