@@ -85,6 +85,41 @@ func TestGetResourceListExecutorCount(t *testing.T) {
 			expectedExecutors: 6,
 		},
 		{
+			name:              "dynamic allocation with minExecutors set only in sparkConf",
+			dynamicAllocation: &v1beta2.DynamicAllocation{Enabled: true},
+			sparkConf:         map[string]string{common.SparkDynamicAllocationMinExecutors: "10"},
+			expectedExecutors: 10,
+		},
+		{
+			name:              "dynamic allocation with initialExecutors set only in sparkConf",
+			dynamicAllocation: &v1beta2.DynamicAllocation{Enabled: true},
+			sparkConf:         map[string]string{common.SparkDynamicAllocationInitialExecutors: "7"},
+			expectedExecutors: 7,
+		},
+		{
+			name:              "spec minExecutors takes precedence over sparkConf",
+			dynamicAllocation: &v1beta2.DynamicAllocation{Enabled: true, MinExecutors: ptr.To[int32](3)},
+			sparkConf:         map[string]string{common.SparkDynamicAllocationMinExecutors: "10"},
+			expectedExecutors: 3,
+		},
+		{
+			name: "dynamic allocation enabled only in sparkConf",
+			sparkConf: map[string]string{
+				common.SparkDynamicAllocationEnabled:      "true",
+				common.SparkDynamicAllocationMinExecutors: "8",
+			},
+			expectedExecutors: 8,
+		},
+		{
+			name:              "spec disabling dynamic allocation takes precedence over sparkConf",
+			dynamicAllocation: &v1beta2.DynamicAllocation{Enabled: false},
+			sparkConf: map[string]string{
+				common.SparkDynamicAllocationEnabled:      "true",
+				common.SparkDynamicAllocationMinExecutors: "8",
+			},
+			expectedExecutors: 2,
+		},
+		{
 			name:              "dynamic allocation starting with no executors",
 			dynamicAllocation: &v1beta2.DynamicAllocation{Enabled: true},
 			expectedExecutors: 0,

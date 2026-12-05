@@ -81,23 +81,49 @@ func getResourceList(app *v1beta2.SparkApplication) (corev1.ResourceList, error)
 }
 
 // getExecutorReplicas returns the number of executors requested on startup, which is what the quota is charged for.
+// For each setting, the spec field takes precedence over the corresponding sparkConf key.
 func getExecutorReplicas(app *v1beta2.SparkApplication) int64 {
-	replicas := util.GetInitialExecutorNumber(app)
+	instances := getExecutorCountSetting(app, app.Spec.Executor.Instances, common.SparkExecutorInstances)
 
-	// spec.executor.instances takes precedence over spark.executor.instances set in sparkConf.
-	if app.Spec.Executor.Instances == nil {
-		if value, ok := app.Spec.SparkConf[common.SparkExecutorInstances]; ok {
-			if instances, err := strconv.ParseInt(value, 10, 32); err == nil && instances >= 0 {
-				if app.Spec.DynamicAllocation != nil && app.Spec.DynamicAllocation.Enabled {
-					replicas = max(replicas, int32(instances))
-				} else {
-					replicas = int32(instances)
-				}
-			}
+	if !util.IsDynamicAllocationEnabled(app) {
+		if instances != nil {
+			return int64(*instances)
 		}
+		return int64(util.GetInitialExecutorNumber(app))
 	}
 
+	var initialExecutors, minExecutors *int32
+	if app.Spec.DynamicAllocation != nil {
+		initialExecutors = app.Spec.DynamicAllocation.InitialExecutors
+		minExecutors = app.Spec.DynamicAllocation.MinExecutors
+	}
+
+	// With dynamic allocation, Spark starts with the largest of these three settings.
+	var replicas int32
+	for _, value := range []*int32{
+		instances,
+		getExecutorCountSetting(app, initialExecutors, common.SparkDynamicAllocationInitialExecutors),
+		getExecutorCountSetting(app, minExecutors, common.SparkDynamicAllocationMinExecutors),
+	} {
+		if value != nil {
+			replicas = max(replicas, *value)
+		}
+	}
 	return int64(replicas)
+}
+
+// getExecutorCountSetting returns specValue if set, and otherwise the value of confKey in sparkConf.
+// It returns nil if neither holds a non-negative integer.
+func getExecutorCountSetting(app *v1beta2.SparkApplication, specValue *int32, confKey string) *int32 {
+	if specValue != nil {
+		return specValue
+	}
+	value, err := strconv.ParseInt(app.Spec.SparkConf[confKey], 10, 32)
+	if err != nil || value < 0 {
+		return nil
+	}
+	count := int32(value)
+	return &count
 }
 
 func getCoresRequests(app *v1beta2.SparkApplication) (corev1.ResourceList, error) {
