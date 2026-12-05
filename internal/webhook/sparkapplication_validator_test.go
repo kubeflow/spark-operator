@@ -671,7 +671,7 @@ func TestSparkApplicationValidatorValidateCreate_ClusterModeNoWarning(t *testing
 func TestSparkApplicationValidatorValidateCreate_ClientModeRejected(t *testing.T) {
 	validator := newTestValidator(t, false)
 
-	for _, mode := range []v1beta2.DeployMode{v1beta2.DeployModeClient, v1beta2.DeployModeInClusterClient} {
+	for _, mode := range []v1beta2.DeployMode{v1beta2.DeployModeClient, v1beta2.DeployModeInClusterClient} { //nolint:staticcheck // verifies the webhook rejects the removed client modes
 		app := newSparkApplication()
 		app.Spec.Mode = mode
 
@@ -686,7 +686,7 @@ func TestSparkApplicationValidatorValidateUpdate_ClientModeRejected(t *testing.T
 
 	oldApp := newSparkApplication()
 	newApp := newSparkApplication()
-	newApp.Spec.Mode = v1beta2.DeployModeClient
+	newApp.Spec.Mode = v1beta2.DeployModeClient //nolint:staticcheck // verifies the webhook rejects the removed client mode
 
 	if _, err := validator.ValidateUpdate(context.Background(), oldApp, newApp); err == nil || !strings.Contains(err.Error(), "no longer supported") {
 		t.Fatalf("expected client mode to be rejected, got %v", err)
