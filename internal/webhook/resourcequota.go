@@ -80,6 +80,26 @@ func getResourceList(app *v1beta2.SparkApplication) (corev1.ResourceList, error)
 	return resourceList, nil
 }
 
+// getExecutorReplicas returns the number of executors requested on startup, which is what the quota is charged for.
+func getExecutorReplicas(app *v1beta2.SparkApplication) int64 {
+	replicas := util.GetInitialExecutorNumber(app)
+
+	// spec.executor.instances takes precedence over spark.executor.instances set in sparkConf.
+	if app.Spec.Executor.Instances == nil {
+		if value, ok := app.Spec.SparkConf[common.SparkExecutorInstances]; ok {
+			if instances, err := strconv.ParseInt(value, 10, 32); err == nil && instances >= 0 {
+				if app.Spec.DynamicAllocation != nil && app.Spec.DynamicAllocation.Enabled {
+					replicas = max(replicas, int32(instances))
+				} else {
+					replicas = int32(instances)
+				}
+			}
+		}
+	}
+
+	return int64(replicas)
+}
+
 func getCoresRequests(app *v1beta2.SparkApplication) (corev1.ResourceList, error) {
 	// Calculate driver cores requests.
 	driverCoresRequests, err := getSparkPodCoresRequests(&app.Spec.Driver.SparkPodSpec, 1)
@@ -88,10 +108,7 @@ func getCoresRequests(app *v1beta2.SparkApplication) (corev1.ResourceList, error
 	}
 
 	// Calculate executor cores requests.
-	var replicas int64 = 1
-	if app.Spec.Executor.Instances != nil {
-		replicas = int64(*app.Spec.Executor.Instances)
-	}
+	replicas := getExecutorReplicas(app)
 	executorCoresRequests, err := getSparkPodCoresRequests(&app.Spec.Executor.SparkPodSpec, replicas)
 	if err != nil {
 		return nil, err
@@ -122,10 +139,7 @@ func getCoresLimits(app *v1beta2.SparkApplication) (corev1.ResourceList, error) 
 	}
 
 	// Calculate executor cores requests.
-	var replicas int64 = 1
-	if app.Spec.Executor.Instances != nil {
-		replicas = int64(*app.Spec.Executor.Instances)
-	}
+	replicas := getExecutorReplicas(app)
 	executorCoresLimits, err := getSparkPodCoresLimits(&app.Spec.Executor.SparkPodSpec, replicas)
 	if err != nil {
 		return nil, err
@@ -175,10 +189,7 @@ func getMemoryRequests(app *v1beta2.SparkApplication) (corev1.ResourceList, erro
 	}
 
 	// Calculate executor pod memory requests.
-	var replicas int64 = 1
-	if app.Spec.Executor.Instances != nil {
-		replicas = int64(*app.Spec.Executor.Instances)
-	}
+	replicas := getExecutorReplicas(app)
 	executorResourceList, err := getSparkPodMemoryRequests(&app.Spec.Executor.SparkPodSpec, memoryOverheadFactor, replicas)
 	if err != nil {
 		return nil, err
