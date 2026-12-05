@@ -14,73 +14,128 @@
 
 name: Approve Workflow Runs
 
-permissions:
-  actions: write
-  contents: read
-
 on:
-  pull_request_target:
+  issue_comment: # zizmor: ignore[dangerous-triggers] no pull request code is checked out or run, and the comment is only matched against fixed commands
     types:
-      - labeled
-      - synchronize
+      - created
+  schedule:
+    - cron: '7,22,37,52 * * * *'
+  workflow_dispatch: {}
+
+permissions: {}
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event.number }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ github.event.comment.id || 'sweep' }}
+  cancel-in-progress: false
 
 jobs:
-  ok-to-test:
-    if: contains(github.event.pull_request.labels.*.name, 'ok-to-test') || github.event_name == 'pull_request_target'
+  approve:
+    if: >-
+      github.event_name != 'issue_comment' ||
+      (github.event.issue.pull_request &&
+       github.event.issue.state == 'open' &&
+       github.event.comment.user.type != 'Bot' &&
+       (contains(github.event.comment.body, '/ok-to-test') ||
+        contains(github.event.comment.body, '/lgtm') ||
+        contains(github.event.comment.body, '/approve') ||
+        contains(github.event.comment.body, '/retest') ||
+        contains(github.event.comment.body, '/test')))
     runs-on: ubuntu-latest
-    continue-on-error: true
+    timeout-minutes: 10
+    permissions:
+      actions: write
+      contents: read
+      pull-requests: read
 
     steps:
-      - name: Check if author is a Kubeflow GitHub member
-        id: membership-check
-        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
-        with:
-          script: |
-            const username = context.payload.pull_request.user.login;
-            const org = context.repo.owner;
-            try {
-              const res = await github.rest.orgs.checkMembershipForUser({
-                org,
-                username
-              });
-              core.setOutput("is_member", true);
-            } catch (error) {
-              if (error.status === 404) {
-                // User is not a member
-                core.setOutput("is_member", false);
-              } else {
-                throw error;
-              }
-            }
-
-      - name: Approve Pending Workflow Runs
-        if: steps.membership-check.outputs.is_member == 'true' || contains(github.event.pull_request.labels.*.name, 'ok-to-test')
+      - name: Approve or re-run workflow runs
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         with:
           retries: 3
           script: |
-            const request = {
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              event: "pull_request",
-              status: "action_required",
-              head_sha: context.payload.pull_request.head.sha,
+            const repo = context.repo;
+
+            // Only runs built from the pull request's current fork, branch and commit.
+            const runsFor = async (pr, status) => {
+              const runs = await github.paginate(github.rest.actions.listWorkflowRunsForRepo, {
+                ...repo, event: 'pull_request', head_sha: pr.head.sha, per_page: 100, ...(status && { status }),
+              });
+              return runs.filter((run) =>
+                run.head_sha === pr.head.sha &&
+                run.head_branch === pr.head.ref &&
+                run.head_repository?.id === pr.head.repo?.id &&
+                (!run.pull_requests?.length || run.pull_requests.some((p) => p.number === pr.number)));
+            };
+
+            const approve = async (pr) => {
+              let approved = 0;
+              for (const run of await runsFor(pr, 'action_required')) {
+                try {
+                  await github.rest.actions.approveWorkflowRun({ ...repo, run_id: run.id });
+                  core.info(`Approved ${run.name} (${run.id}) for #${pr.number}`);
+                  approved++;
+                } catch (error) {
+                  core.warning(`Could not approve ${run.name} (${run.id}): ${error.message}`);
+                }
+              }
+              return approved;
+            };
+
+            // Every 15 minutes: open pull requests labelled ok-to-test.
+            if (context.eventName !== 'issue_comment') {
+              const prs = await github.paginate(github.rest.pulls.list, { ...repo, state: 'open', per_page: 100 });
+              for (const pr of prs) {
+                const labels = pr.labels.map((l) => l.name);
+                if (labels.includes('ok-to-test') && !labels.includes('needs-ok-to-test')) await approve(pr);
+              }
+              return;
             }
 
-            core.info(`Getting workflow runs that need approval for commit ${request.head_sha}`)
-            const runs = await github.paginate(github.rest.actions.listWorkflowRunsForRepo, request)
+            // A comment: commands must be on their own line, so "/lgtm cancel" does not count.
+            const body = context.payload.comment.body || '';
+            const has = (re) => re.test(body);
+            const approveCmd = has(/^\/(ok-to-test|lgtm|approve)(\s+no-issue)?\s*$/im);
+            const retest = has(/^\/retest\s*$/im);
+            const testAll = has(/^\/test\s+all\s*$/im);
+            if (!approveCmd && !retest && !testAll) return core.info('No command in the comment.');
 
-            core.info(`Found ${runs.length} workflow runs that need approval`)
-            for (const run of runs) {
-              core.info(`Approving workflow run ${run.id}`)
-              const request = {
-                owner: context.repo.owner,
-                repo: context.repo.repo,
-                run_id: run.id,
+            // Trusted: in OWNERS (approvers or reviewers) or an org member or collaborator.
+            const login = context.payload.comment.user.login.toLowerCase();
+            const { data: file } = await github.rest.repos.getContent({ ...repo, path: 'OWNERS' });
+            const owners = Buffer.from(file.content, 'base64').toString()
+              .split(/^(?=\S)/m)
+              .filter((section) => /^(approvers|reviewers):/.test(section))
+              .flatMap((section) => [...section.matchAll(/^\s+-\s+([\w-]+)/gm)].map((m) => m[1].toLowerCase()));
+            const trusted = owners.includes(login) ||
+              ['OWNER', 'MEMBER', 'COLLABORATOR'].includes(context.payload.comment.author_association);
+            if (!trusted) return core.info(`@${login} is not in OWNERS or the organization; nothing to do.`);
+
+            const { data: pr } = await github.rest.pulls.get({ ...repo, pull_number: context.payload.issue.number });
+            if (pr.state !== 'open') return core.info('The pull request is closed.');
+
+            // Runs for a push seconds ago may not be registered yet, so look again while there are none.
+            for (let attempt = 1; attempt <= 3; attempt++) {
+              if ((await approve(pr)) > 0 || (await runsFor(pr)).length > 0) break;
+              if (attempt < 3) await new Promise((resolve) => setTimeout(resolve, 10000));
+            }
+
+            if (!retest && !testAll) return;
+            // Re-run the latest completed run of each workflow: all of them for /test all,
+            // failed ones for /retest (failed jobs only, or the whole run if it was cancelled or timed out).
+            const latest = new Map();
+            for (const run of await runsFor(pr)) {
+              const seen = latest.get(run.workflow_id);
+              if (!seen || run.run_number > seen.run_number) latest.set(run.workflow_id, run);
+            }
+            for (const run of latest.values()) {
+              if (run.status !== 'completed' || run.conclusion === 'action_required') continue;
+              const whole = testAll || ['cancelled', 'timed_out'].includes(run.conclusion);
+              if (!whole && run.conclusion !== 'failure') continue;
+              try {
+                const rerun = whole ? github.rest.actions.reRunWorkflow : github.rest.actions.reRunWorkflowFailedJobs;
+                await rerun({ ...repo, run_id: run.id });
+                core.info(`Re-ran ${run.name} (${run.id}), which was ${run.conclusion}`);
+              } catch (error) {
+                core.warning(`Could not re-run ${run.name} (${run.id}): ${error.message}`);
               }
-              await github.rest.actions.approveWorkflowRun(request)
             }
