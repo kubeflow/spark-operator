@@ -80,6 +80,52 @@ func getResourceList(app *v1beta2.SparkApplication) (corev1.ResourceList, error)
 	return resourceList, nil
 }
 
+// getExecutorReplicas returns the number of executors requested on startup, which is what the quota is charged for.
+// For each setting, the spec field takes precedence over the corresponding sparkConf key.
+func getExecutorReplicas(app *v1beta2.SparkApplication) int64 {
+	instances := getExecutorCountSetting(app, app.Spec.Executor.Instances, common.SparkExecutorInstances)
+
+	if !util.IsDynamicAllocationEnabled(app) {
+		if instances != nil {
+			return int64(*instances)
+		}
+		return int64(util.GetInitialExecutorNumber(app))
+	}
+
+	var initialExecutors, minExecutors *int32
+	if app.Spec.DynamicAllocation != nil {
+		initialExecutors = app.Spec.DynamicAllocation.InitialExecutors
+		minExecutors = app.Spec.DynamicAllocation.MinExecutors
+	}
+
+	// With dynamic allocation, Spark starts with the largest of these three settings.
+	var replicas int32
+	for _, value := range []*int32{
+		instances,
+		getExecutorCountSetting(app, initialExecutors, common.SparkDynamicAllocationInitialExecutors),
+		getExecutorCountSetting(app, minExecutors, common.SparkDynamicAllocationMinExecutors),
+	} {
+		if value != nil {
+			replicas = max(replicas, *value)
+		}
+	}
+	return int64(replicas)
+}
+
+// getExecutorCountSetting returns specValue if set, and otherwise the value of confKey in sparkConf.
+// It returns nil if neither holds a non-negative integer.
+func getExecutorCountSetting(app *v1beta2.SparkApplication, specValue *int32, confKey string) *int32 {
+	if specValue != nil {
+		return specValue
+	}
+	value, err := strconv.ParseInt(app.Spec.SparkConf[confKey], 10, 32)
+	if err != nil || value < 0 {
+		return nil
+	}
+	count := int32(value)
+	return &count
+}
+
 func getCoresRequests(app *v1beta2.SparkApplication) (corev1.ResourceList, error) {
 	// Calculate driver cores requests.
 	driverCoresRequests, err := getSparkPodCoresRequests(&app.Spec.Driver.SparkPodSpec, 1)
@@ -88,10 +134,7 @@ func getCoresRequests(app *v1beta2.SparkApplication) (corev1.ResourceList, error
 	}
 
 	// Calculate executor cores requests.
-	var replicas int64 = 1
-	if app.Spec.Executor.Instances != nil {
-		replicas = int64(*app.Spec.Executor.Instances)
-	}
+	replicas := getExecutorReplicas(app)
 	executorCoresRequests, err := getSparkPodCoresRequests(&app.Spec.Executor.SparkPodSpec, replicas)
 	if err != nil {
 		return nil, err
@@ -122,10 +165,7 @@ func getCoresLimits(app *v1beta2.SparkApplication) (corev1.ResourceList, error) 
 	}
 
 	// Calculate executor cores requests.
-	var replicas int64 = 1
-	if app.Spec.Executor.Instances != nil {
-		replicas = int64(*app.Spec.Executor.Instances)
-	}
+	replicas := getExecutorReplicas(app)
 	executorCoresLimits, err := getSparkPodCoresLimits(&app.Spec.Executor.SparkPodSpec, replicas)
 	if err != nil {
 		return nil, err
@@ -175,10 +215,7 @@ func getMemoryRequests(app *v1beta2.SparkApplication) (corev1.ResourceList, erro
 	}
 
 	// Calculate executor pod memory requests.
-	var replicas int64 = 1
-	if app.Spec.Executor.Instances != nil {
-		replicas = int64(*app.Spec.Executor.Instances)
-	}
+	replicas := getExecutorReplicas(app)
 	executorResourceList, err := getSparkPodMemoryRequests(&app.Spec.Executor.SparkPodSpec, memoryOverheadFactor, replicas)
 	if err != nil {
 		return nil, err
