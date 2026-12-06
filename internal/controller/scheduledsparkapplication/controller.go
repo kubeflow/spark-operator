@@ -170,7 +170,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 
 	// A ScheduledSparkApplication stored before client mode was removed can still have it in its template.
 	// Creating a run from it would be rejected by the API server on every attempt, so stop here instead.
-	if mode := scheduledApp.Spec.Template.Mode; mode == v1beta2.DeployModeClient || mode == v1beta2.DeployModeInClusterClient { //nolint:staticcheck // rejects templates stored with the removed client modes
+	if mode := scheduledApp.Spec.Template.Mode; mode == v1beta2.DeployModeClient || mode == v1beta2.DeployModeInClusterClient {
 		logger.Info("ScheduledSparkApplication uses a deploy mode that is no longer supported", "name", scheduledApp.Name, "namespace", scheduledApp.Namespace, "mode", mode)
 		scheduledApp.Status.ScheduleState = v1beta2.ScheduleStateFailedValidation
 		scheduledApp.Status.Reason = fmt.Sprintf("%q mode is no longer supported; use cluster mode or SparkConnect instead", mode)
