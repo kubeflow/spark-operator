@@ -409,21 +409,26 @@ func collectSparkApplicationsUntilTermination(ctx context.Context, key types.Nam
 	return apps, err
 }
 
-// loadSparkApplication parses the SparkApplication example at path and gives
+// loadExample parses a Kubernetes manifest at path into obj and gives
 // the caller a fresh copy. We rename it per-test so two tests can run in the
 // same namespace without colliding.
-func loadSparkApplication(path, name string) *v1beta2.SparkApplication {
-	app := &v1beta2.SparkApplication{}
+func loadExample[T client.Object](obj T, path, name string) T {
 	file, err := os.Open(path)
 	Expect(err).NotTo(HaveOccurred())
 	defer func() {
 		_ = file.Close()
 	}()
-	Expect(yaml.NewYAMLOrJSONDecoder(file, 4096).Decode(app)).NotTo(HaveOccurred())
-	app.Name = name
-	app.ResourceVersion = ""
-	app.UID = ""
-	return app
+	Expect(yaml.NewYAMLOrJSONDecoder(file, 4096).Decode(obj)).NotTo(HaveOccurred())
+	obj.SetName(name)
+	obj.SetResourceVersion("")
+	obj.SetUID("")
+	return obj
+}
+
+// loadSparkApplication parses the SparkApplication example at path and gives
+// the caller a fresh copy.
+func loadSparkApplication(path, name string) *v1beta2.SparkApplication {
+	return loadExample(&v1beta2.SparkApplication{}, path, name)
 }
 
 // loadSparkPi loads the canonical Scala spark-pi example.
@@ -437,20 +442,9 @@ func loadSparkPiPython(name string) *v1beta2.SparkApplication {
 }
 
 // loadSparkConnect parses the SparkConnect example at path and gives
-// the caller a fresh copy. We rename it per-test so two tests can run in the
-// same namespace without colliding.
+// the caller a fresh copy.
 func loadSparkConnect(path, name string) *v1alpha1.SparkConnect {
-	conn := &v1alpha1.SparkConnect{}
-	file, err := os.Open(path)
-	Expect(err).NotTo(HaveOccurred())
-	defer func() {
-		_ = file.Close()
-	}()
-	Expect(yaml.NewYAMLOrJSONDecoder(file, 4096).Decode(conn)).NotTo(HaveOccurred())
-	conn.Name = name
-	conn.ResourceVersion = ""
-	conn.UID = ""
-	return conn
+	return loadExample(&v1alpha1.SparkConnect{}, path, name)
 }
 
 // loadSparkConnectCustomResource loads the canonical custom resource SparkConnect example.
