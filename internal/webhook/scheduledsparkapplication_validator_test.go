@@ -198,7 +198,7 @@ func TestScheduledSparkApplicationValidatorValidateCreate_ClientModeRejected(t *
 	validator := NewScheduledSparkApplicationValidator()
 
 	app := newScheduledSparkApplication()
-	app.Spec.Template.Mode = v1beta2.DeployModeClient //nolint:staticcheck // verifies the webhook rejects the removed client mode
+	app.Spec.Template.Mode = v1beta2.DeployModeClient
 
 	if _, err := validator.ValidateCreate(context.Background(), app); err == nil || !strings.Contains(err.Error(), "spec.template.mode") || !strings.Contains(err.Error(), "no longer supported") {
 		t.Fatalf("expected spec.template.mode to be rejected as no longer supported, got %v", err)
