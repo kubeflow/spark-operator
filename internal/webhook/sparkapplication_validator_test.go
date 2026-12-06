@@ -723,12 +723,13 @@ func TestSparkApplicationValidatorValidateCreate_ClientModeRejected(t *testing.T
 	validator := newTestValidator(t, false)
 
 	for _, mode := range []v1beta2.DeployMode{v1beta2.DeployModeClient, v1beta2.DeployModeInClusterClient} {
-		app := newSparkApplication()
-		app.Spec.Mode = mode
+		t.Run(string(mode), func(t *testing.T) {
+			app := newSparkApplication()
+			app.Spec.Mode = mode
 
-		if _, err := validator.ValidateCreate(context.Background(), app); err == nil || !strings.Contains(err.Error(), "no longer supported") {
-			t.Fatalf("mode %q: expected client mode to be rejected, got %v", mode, err)
-		}
+			_, err := validator.ValidateCreate(context.Background(), app)
+			requireDeployModeRejected(t, err, "spec.mode")
+		})
 	}
 }
 
@@ -739,8 +740,24 @@ func TestSparkApplicationValidatorValidateUpdate_ClientModeRejected(t *testing.T
 	newApp := newSparkApplication()
 	newApp.Spec.Mode = v1beta2.DeployModeClient
 
-	if _, err := validator.ValidateUpdate(context.Background(), oldApp, newApp); err == nil || !strings.Contains(err.Error(), "no longer supported") {
-		t.Fatalf("expected client mode to be rejected, got %v", err)
+	_, err := validator.ValidateUpdate(context.Background(), oldApp, newApp)
+	requireDeployModeRejected(t, err, "spec.mode")
+}
+
+// requireDeployModeRejected fails unless err is an Invalid status whose only cause is the
+// Forbidden deploy mode on wantField.
+func requireDeployModeRejected(t *testing.T, err error, wantField string) {
+	t.Helper()
+	var status apierrors.APIStatus
+	if !errors.As(err, &status) || !apierrors.IsInvalid(err) {
+		t.Fatalf("expected an Invalid status, got %v", err)
+	}
+	causes := status.Status().Details.Causes
+	if len(causes) != 1 || causes[0].Field != wantField || causes[0].Type != metav1.CauseType(field.ErrorTypeForbidden) {
+		t.Fatalf("expected one Forbidden cause on %q, got %v", wantField, causes)
+	}
+	if !strings.Contains(causes[0].Message, "no longer supported") {
+		t.Fatalf("expected the cause to say the mode is no longer supported, got %q", causes[0].Message)
 	}
 }
 

@@ -71,7 +71,7 @@ func (v *SparkApplicationValidator) ValidateCreate(ctx context.Context, app *v1b
 	if err := newInvalidError(sparkApplicationGroupKind, app.Name, validateObjectName(app.Name)); err != nil {
 		return nil, err
 	}
-	if err := validateDeployMode(&app.Spec, field.NewPath("spec")); err != nil {
+	if err := newInvalidError(sparkApplicationGroupKind, app.Name, validateDeployMode(&app.Spec, field.NewPath("spec"))); err != nil {
 		return nil, err
 	}
 	if err := newInvalidError(sparkApplicationGroupKind, app.Name, v.validateSpec(app)); err != nil {
@@ -106,7 +106,7 @@ func (v *SparkApplicationValidator) ValidateUpdate(ctx context.Context, oldApp *
 		return nil, nil
 	}
 
-	if err := validateDeployMode(&newApp.Spec, field.NewPath("spec")); err != nil {
+	if err := newInvalidError(sparkApplicationGroupKind, newApp.Name, validateDeployMode(&newApp.Spec, field.NewPath("spec"))); err != nil {
 		return nil, err
 	}
 
@@ -158,11 +158,11 @@ func (v *SparkApplicationValidator) validateSpec(app *v1beta2.SparkApplication) 
 }
 
 // validateDeployMode rejects client modes, which are no longer supported, see https://github.com/kubeflow/spark-operator/issues/3253.
-func validateDeployMode(spec *v1beta2.SparkApplicationSpec, path *field.Path) error {
+func validateDeployMode(spec *v1beta2.SparkApplicationSpec, path *field.Path) field.ErrorList {
 	if spec.Mode != v1beta2.DeployModeClient && spec.Mode != v1beta2.DeployModeInClusterClient {
 		return nil
 	}
-	return field.Forbidden(path.Child("mode"), fmt.Sprintf("%q mode is no longer supported; use cluster mode or SparkConnect instead", spec.Mode))
+	return field.ErrorList{field.Forbidden(path.Child("mode"), fmt.Sprintf("%q mode is no longer supported; use cluster mode or SparkConnect instead", spec.Mode))}
 }
 
 func (v *SparkApplicationValidator) validateSparkVersion(path *field.Path, app *v1beta2.SparkApplication) field.ErrorList {

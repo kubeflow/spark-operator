@@ -54,7 +54,7 @@ func (v *ScheduledSparkApplicationValidator) ValidateCreate(ctx context.Context,
 	if err := newInvalidError(scheduledSparkApplicationGroupKind, app.Name, validateObjectName(app.Name)); err != nil {
 		return nil, err
 	}
-	if err := validateDeployMode(&app.Spec.Template, field.NewPath("spec", "template")); err != nil {
+	if err := newInvalidError(scheduledSparkApplicationGroupKind, app.Name, validateDeployMode(&app.Spec.Template, field.NewPath("spec", "template"))); err != nil {
 		return nil, err
 	}
 	if err := newInvalidError(scheduledSparkApplicationGroupKind, app.Name, v.validate(app)); err != nil {
@@ -81,7 +81,7 @@ func (v *ScheduledSparkApplicationValidator) ValidateUpdate(ctx context.Context,
 		return nil, nil
 	}
 
-	if err := validateDeployMode(&newApp.Spec.Template, field.NewPath("spec", "template")); err != nil {
+	if err := newInvalidError(scheduledSparkApplicationGroupKind, newApp.Name, validateDeployMode(&newApp.Spec.Template, field.NewPath("spec", "template"))); err != nil {
 		return nil, err
 	}
 

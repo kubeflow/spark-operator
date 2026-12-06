@@ -214,7 +214,17 @@ func TestScheduledSparkApplicationValidatorValidateCreate_ClientModeRejected(t *
 	app := newScheduledSparkApplication()
 	app.Spec.Template.Mode = v1beta2.DeployModeClient
 
-	if _, err := validator.ValidateCreate(context.Background(), app); err == nil || !strings.Contains(err.Error(), "spec.template.mode") || !strings.Contains(err.Error(), "no longer supported") {
-		t.Fatalf("expected spec.template.mode to be rejected as no longer supported, got %v", err)
-	}
+	_, err := validator.ValidateCreate(context.Background(), app)
+	requireDeployModeRejected(t, err, "spec.template.mode")
+}
+
+func TestScheduledSparkApplicationValidatorValidateUpdate_ClientModeRejected(t *testing.T) {
+	validator := NewScheduledSparkApplicationValidator()
+
+	oldApp := newScheduledSparkApplication()
+	newApp := newScheduledSparkApplication()
+	newApp.Spec.Template.Mode = v1beta2.DeployModeClient
+
+	_, err := validator.ValidateUpdate(context.Background(), oldApp, newApp)
+	requireDeployModeRejected(t, err, "spec.template.mode")
 }
