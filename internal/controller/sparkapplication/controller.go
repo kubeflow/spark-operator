@@ -993,7 +993,7 @@ func (r *Reconciler) submitSparkApplication(ctx context.Context, app *v1beta2.Sp
 		r.recordSparkApplicationEvent(app)
 	}()
 
-	if app.Spec.Mode == v1beta2.DeployModeClient || app.Spec.Mode == v1beta2.DeployModeInClusterClient { //nolint:staticcheck // rejects apps stored with the removed client modes
+	if app.Spec.Mode == v1beta2.DeployModeClient || app.Spec.Mode == v1beta2.DeployModeInClusterClient {
 		submitErr = fmt.Errorf("%q mode is no longer supported; use cluster mode or SparkConnect instead", app.Spec.Mode)
 		return
 	}
