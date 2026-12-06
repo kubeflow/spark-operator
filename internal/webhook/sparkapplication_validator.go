@@ -173,7 +173,7 @@ func (v *SparkApplicationValidator) validateSpec(ctx context.Context, app *v1bet
 
 // validateDeployMode rejects client modes, which are no longer supported, see https://github.com/kubeflow/spark-operator/issues/3253.
 func validateDeployMode(spec *v1beta2.SparkApplicationSpec, path *field.Path) error {
-	if spec.Mode != v1beta2.DeployModeClient && spec.Mode != v1beta2.DeployModeInClusterClient { //nolint:staticcheck // rejects the removed client modes
+	if spec.Mode != v1beta2.DeployModeClient && spec.Mode != v1beta2.DeployModeInClusterClient {
 		return nil
 	}
 	return field.Forbidden(path.Child("mode"), fmt.Sprintf("%q mode is no longer supported; use cluster mode or SparkConnect instead", spec.Mode))
