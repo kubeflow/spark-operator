@@ -314,7 +314,7 @@ var _ = Describe("ScheduledSparkApplication stored in client mode before the upg
 				ConcurrencyPolicy: v1beta2.ConcurrencyAllow,
 				Template: v1beta2.SparkApplicationSpec{
 					Type:                v1beta2.SparkApplicationTypeScala,
-					Mode:                v1beta2.DeployModeClient, //nolint:staticcheck // simulates an app stored before client mode was removed
+					Mode:                v1beta2.DeployModeClient,
 					MainApplicationFile: ptr.To("local:///dummy.jar"),
 				},
 			},
