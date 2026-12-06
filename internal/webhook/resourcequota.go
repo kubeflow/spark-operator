@@ -118,7 +118,7 @@ func getExecutorCountSetting(app *v1beta2.SparkApplication, specValue *int32, co
 	if specValue != nil {
 		return specValue
 	}
-	value, err := strconv.ParseInt(app.Spec.SparkConf[confKey], 10, 32)
+	value, err := strconv.ParseInt(strings.TrimSpace(app.Spec.SparkConf[confKey]), 10, 32)
 	if err != nil || value < 0 {
 		return nil
 	}
