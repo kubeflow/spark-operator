@@ -17,30 +17,36 @@ name: Approve Workflow Runs
 permissions:
   actions: write
   contents: read
+  pull-requests: read
 
 on:
-  pull_request_target:
+  issue_comment: # zizmor: ignore[dangerous-triggers] no pull request code is checked out or run
     types:
-      - labeled
-      - synchronize
+      - created
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event.number }}
+  group: ${{ github.workflow }}-${{ github.event.issue.number }}
   cancel-in-progress: true
 
 jobs:
   ok-to-test:
-    if: contains(github.event.pull_request.labels.*.name, 'ok-to-test') || github.event_name == 'pull_request_target'
+    if: github.event.issue.pull_request && contains(github.event.comment.body, '/ok-to-test')
     runs-on: ubuntu-latest
     continue-on-error: true
 
     steps:
-      - name: Check if author is a Kubeflow GitHub member
+      - name: Check if commenter is a Kubeflow GitHub member
         id: membership-check
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         with:
           script: |
-            const username = context.payload.pull_request.user.login;
+            // Act only on /ok-to-test on a line of its own, as Prow does.
+            if (!/^\/ok-to-test\s*$/m.test(context.payload.comment.body)) {
+              core.info("The comment has no /ok-to-test line");
+              return;
+            }
+
+            const username = context.payload.comment.user.login;
             const org = context.repo.owner;
             try {
               const res = await github.rest.orgs.checkMembershipForUser({
@@ -58,17 +64,23 @@ jobs:
             }
 
       - name: Approve Pending Workflow Runs
-        if: steps.membership-check.outputs.is_member == 'true' || contains(github.event.pull_request.labels.*.name, 'ok-to-test')
+        if: steps.membership-check.outputs.is_member == 'true'
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         with:
           retries: 3
           script: |
+            const { data: pr } = await github.rest.pulls.get({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              pull_number: context.payload.issue.number,
+            })
+
             const request = {
               owner: context.repo.owner,
               repo: context.repo.repo,
               event: "pull_request",
               status: "action_required",
-              head_sha: context.payload.pull_request.head.sha,
+              head_sha: pr.head.sha,
             }
 
             core.info(`Getting workflow runs that need approval for commit ${request.head_sha}`)
