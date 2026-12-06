@@ -1,6 +1,8 @@
 module github.com/kubeflow/spark-operator/v2
 
-go 1.27.4
+go 1.27.0
+
+toolchain go1.27.4
 
 tool k8s.io/code-generator
 
