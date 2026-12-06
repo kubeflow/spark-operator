@@ -722,7 +722,7 @@ var _ = Describe("SparkApplication Controller", func() {
 			app := &v1beta2.SparkApplication{
 				ObjectMeta: metav1.ObjectMeta{Name: "test-client-mode", Namespace: "default"},
 				Spec: v1beta2.SparkApplicationSpec{
-					Mode:                v1beta2.DeployModeClient, //nolint:staticcheck // simulates an app stored before client mode was removed
+					Mode:                v1beta2.DeployModeClient,
 					MainApplicationFile: ptr.To("local:///dummy.jar"),
 				},
 			}
