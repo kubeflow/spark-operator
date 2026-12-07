@@ -92,8 +92,9 @@ func getExecutorReplicas(app *v1beta2.SparkApplication) int64 {
 		return int64(util.GetInitialExecutorNumber(app))
 	}
 
+	// Submission passes the spec's dynamic allocation settings to Spark only if the spec enables it.
 	var initialExecutors, minExecutors *int32
-	if app.Spec.DynamicAllocation != nil {
+	if app.Spec.DynamicAllocation != nil && app.Spec.DynamicAllocation.Enabled {
 		initialExecutors = app.Spec.DynamicAllocation.InitialExecutors
 		minExecutors = app.Spec.DynamicAllocation.MinExecutors
 	}
