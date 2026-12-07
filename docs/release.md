@@ -35,12 +35,12 @@ The active minor version is recorded as the single source of truth in
 
 The minor version follows the
 [Kubernetes version-skew policy](https://kubernetes.io/releases/version-skew-policy/#kubectl):
-kubectl `N` works with cluster `N-1`, `N`, and `N+1`. We pin to a minor version
-that sits within the skew window of all Kubernetes versions that Spark Operator
-currently supports.
+kubectl `N` works with cluster `N-1`, `N`, and `N+1`, so kubectl `1.36` officially
+covers clusters `1.35` to `1.37`. Older clusters are outside that window and
+rely on kubectl's best-effort compatibility for the hook's simple deletes.
 
-When a bundled minor becomes end-of-life (outside the skew window for all supported
-cluster versions), maintainers open a PR to advance it to the next minor.
+When the bundled minor reaches end-of-life, maintainers open a PR to advance it
+to the next minor.
 
 ### Automated patch updates
 
