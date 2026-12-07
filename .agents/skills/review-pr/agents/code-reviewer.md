@@ -37,7 +37,7 @@ You are an expert code reviewer specializing in modern software development acro
 
 ## Review Scope
 
-By default, review unstaged changes from `git diff`. The user may specify different files or scope to review.
+By default, review unstaged changes from `git diff`. When given a PR patch or file list, review that scope instead of the local diff.
 
 ## Core Review Responsibilities
 

@@ -96,8 +96,8 @@ In these cases, post a small prose comment with a clear action item instead of a
 
 3. **Identify Changed Files**
    - Local changes: `git diff --name-only HEAD` plus `git ls-files --others --exclude-standard` for untracked files
-   - Existing PR: `gh pr diff <number-or-url> --name-only`, and `gh pr view <number-or-url>` for its details
-   - Pass this file list to each agent as its review scope
+   - Existing PR: use the given number or URL; with none, find the current branch's PR via `gh pr view --json number`. Then run `gh pr diff <pr> --name-only` for the files, `gh pr diff <pr>` for the patch and `gh pr view <pr>` for its details
+   - Pass the file list (and, for a PR, the patch) to each agent as its review scope; for a PR, agents must not fall back to local `git diff`
    - Identify file types and what reviews apply
 
 4. **Determine Applicable Reviews**
