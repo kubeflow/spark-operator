@@ -2001,7 +2001,7 @@ var _ = Describe("SparkApplication Controller", func() {
 
 			// Pre-create a service with the derived name to prove the cleanup code
 			// does not touch it when EnableUIService=false.
-			svc := newUIService(derivedSvcName)
+			svc := newOwnedUIService(derivedSvcName, app)
 			Expect(k8sClient.Create(ctx, svc)).To(Succeed())
 			defer func() { _ = k8sClient.Delete(ctx, svc) }()
 
@@ -2019,15 +2019,16 @@ var _ = Describe("SparkApplication Controller", func() {
 				To(Succeed())
 		})
 
-		It("Should delete UI ingress by derived name when WebUIIngressName is not recorded in status", func() {
+		It("Should delete the recorded UI ingress along with the UI service", func() {
 			origCaps := util.IngressCapabilities
 			defer func() { util.IngressCapabilities = origCaps }()
 			util.IngressCapabilities = util.Capabilities{"networking.k8s.io/v1": true}
 
 			appName := "test-ui-ingress-no-status"
 			derivedIngressName := util.GetDefaultUIIngressName(&v1beta2.SparkApplication{ObjectMeta: metav1.ObjectMeta{Name: appName}})
-			// createTerminalApp leaves WebUIIngressName empty (only sets WebUIServiceName).
 			app, key := createTerminalApp(appName, v1beta2.ApplicationStateCompleted, "")
+			app.Status.DriverInfo.WebUIIngressName = derivedIngressName
+			Expect(k8sClient.Status().Update(ctx, app)).To(Succeed())
 			defer func() { _ = k8sClient.Delete(ctx, app) }()
 
 			derivedSvcName := util.GetDefaultUIServiceName(app)
@@ -2038,7 +2039,7 @@ var _ = Describe("SparkApplication Controller", func() {
 			Expect(k8sClient.Create(ctx, ingress)).To(Succeed())
 			defer func() { _ = k8sClient.Delete(ctx, ingress) }()
 
-			By("Reconciling with IngressURLFormat set and WebUIIngressName empty in status")
+			By("Reconciling with WebUIIngressName recorded in status")
 			reconciler := sparkapplication.NewReconciler(
 				nil, k8sClient.Scheme(), k8sClient,
 				events.NewFakeRecorder(3), nil, &sparkapplication.SparkSubmitter{},
@@ -2051,7 +2052,7 @@ var _ = Describe("SparkApplication Controller", func() {
 			_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 			Expect(err).NotTo(HaveOccurred())
 
-			By("Checking that the UI ingress and service were deleted via the derived names")
+			By("Checking that the UI ingress and service were deleted")
 			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: derivedIngressName, Namespace: appNamespace}, &networkingv1.Ingress{})).
 				To(Satisfy(errors.IsNotFound))
 			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: derivedSvcName, Namespace: appNamespace}, &corev1.Service{})).
@@ -2066,6 +2067,8 @@ var _ = Describe("SparkApplication Controller", func() {
 			appName := "test-ui-ingress-no-marker"
 			derivedIngressName := util.GetDefaultUIIngressName(&v1beta2.SparkApplication{ObjectMeta: metav1.ObjectMeta{Name: appName}})
 			app, key := createTerminalApp(appName, v1beta2.ApplicationStateCompleted, "")
+			app.Status.DriverInfo.WebUIIngressName = derivedIngressName
+			Expect(k8sClient.Status().Update(ctx, app)).To(Succeed())
 			defer func() { _ = k8sClient.Delete(ctx, app) }()
 
 			// No UI service exists, so cleanup must return before touching the ingress.

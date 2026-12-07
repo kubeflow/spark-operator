@@ -1322,10 +1322,7 @@ func (r *Reconciler) deleteWebUIIngress(ctx context.Context, app *v1beta2.SparkA
 	logger := log.FromContext(ctx)
 	ingressName := app.Status.DriverInfo.WebUIIngressName
 	if ingressName == "" {
-		if !r.options.EnableUIService || r.options.IngressURLFormat == "" {
-			return nil
-		}
-		ingressName = util.GetDefaultUIIngressName(app)
+		return nil
 	}
 
 	if util.IngressCapabilities.Has("networking.k8s.io/v1") {
