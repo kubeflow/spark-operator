@@ -95,7 +95,8 @@ In these cases, post a small prose comment with a clear action item instead of a
    - **all** - Run all applicable reviews (default)
 
 3. **Identify Changed Files**
-   - Run `git diff --name-only` to see modified files
+   - Run `git diff --name-only HEAD` to see staged and unstaged changes (or `gh pr diff --name-only` for an existing PR)
+   - Pass this file list to each agent as its review scope
    - Check if PR already exists: `gh pr view`
    - Identify file types and what reviews apply
 
@@ -103,11 +104,11 @@ In these cases, post a small prose comment with a clear action item instead of a
 
    Based on changes:
    - **Always applicable**: code-reviewer (general quality)
-   - **If test files changed**: pr-test-analyzer
+   - **If test files or production code changed**: pr-test-analyzer
    - **If comments/docs added**: comment-analyzer
    - **If error handling changed**: silent-failure-hunter
    - **If types added/modified**: type-design-analyzer
-   - **After passing review**: code-simplifier (polish and refine)
+   - **After passing review**: code-simplifier (suggestions only; it edits files only if the user asks)
 
 5. **Launch Review Agents**
 

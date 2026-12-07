@@ -59,7 +59,8 @@ with the prompt from `agents/<name>.md`.
 
 The skill asks the agent to show draft comments before posting them, but an agent can skip an
 instruction. `hooks/gh-publish-guard.sh` is a Claude Code `PreToolUse` hook that the harness
-enforces: it forces a confirmation prompt before any Bash command that writes to GitHub.
+enforces: it forces a confirmation prompt before any `gh` command that publishes to GitHub. It does
+not match other write paths, such as `git push` or direct `curl` requests to the GitHub API.
 
 The Agent Skills spec has no field for hooks, and Claude Code does not auto-load hook files from
 `.claude/hooks/`, so register the hook in `.claude/settings.json`. Run from the repository root:
