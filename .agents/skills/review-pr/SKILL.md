@@ -95,9 +95,9 @@ In these cases, post a small prose comment with a clear action item instead of a
    - **all** - Run all applicable reviews (default)
 
 3. **Identify Changed Files**
-   - Run `git diff --name-only HEAD` to see staged and unstaged changes (or `gh pr diff --name-only` for an existing PR)
+   - Local changes: `git diff --name-only HEAD` plus `git ls-files --others --exclude-standard` for untracked files
+   - Existing PR: `gh pr diff <number-or-url> --name-only`, and `gh pr view <number-or-url>` for its details
    - Pass this file list to each agent as its review scope
-   - Check if PR already exists: `gh pr view`
    - Identify file types and what reviews apply
 
 4. **Determine Applicable Reviews**
