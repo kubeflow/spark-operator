@@ -11,6 +11,10 @@
 - fix(controller): enqueue informer events without rate limiting ([#3322](https://github.com/kubeflow/spark-operator/pull/3322) by [@BigSmoKe07](https://github.com/BigSmoKe07))
 - fix(controller): check the kube config error before using the config ([#3333](https://github.com/kubeflow/spark-operator/pull/3333) by [@bhavishyajain545](https://github.com/bhavishyajain545))
 
+### Dependencies
+
+- chore(deps): bump Golang to version 1.26.11 ([#3361](https://github.com/kubeflow/spark-operator/pull/3361) by [@vikas-saxena02](https://github.com/vikas-saxena02))
+
 [Full Changelog](https://github.com/kubeflow/spark-operator/compare/v2.6.0...v2.6.1)
 
 ## [v2.6.0](https://github.com/kubeflow/spark-operator/tree/v2.6.0) (2026-11-10)
