@@ -1,5 +1,22 @@
 # Changelog
 
+## [v2.6.1](https://github.com/kubeflow/spark-operator/tree/v2.6.1) (2026-12-04)
+
+### Bug Fixes
+
+- fix(controller): keep driver ingress service names within the DNS label limit ([#3296](https://github.com/kubeflow/spark-operator/pull/3296) by [@harshrajdebug](https://github.com/harshrajdebug))
+- fix(controller): requeue terminated SparkApplication status conflicts quietly ([#3323](https://github.com/kubeflow/spark-operator/pull/3323) by [@BigSmoKe07](https://github.com/BigSmoKe07))
+- fix: serve metrics at the path set by --metrics-endpoint ([#3329](https://github.com/kubeflow/spark-operator/pull/3329) by [@bhavishyajain545](https://github.com/bhavishyajain545))
+- fix(controller): pass message format as the event note, not the action ([#3311](https://github.com/kubeflow/spark-operator/pull/3311) by [@ArnabDutta01](https://github.com/ArnabDutta01))
+- fix(controller): enqueue informer events without rate limiting ([#3322](https://github.com/kubeflow/spark-operator/pull/3322) by [@BigSmoKe07](https://github.com/BigSmoKe07))
+- fix(controller): check the kube config error before using the config ([#3333](https://github.com/kubeflow/spark-operator/pull/3333) by [@bhavishyajain545](https://github.com/bhavishyajain545))
+
+### Dependencies
+
+- chore(deps): bump Golang to version 1.26.11 ([#3361](https://github.com/kubeflow/spark-operator/pull/3361) by [@vikas-saxena02](https://github.com/vikas-saxena02))
+
+[Full Changelog](https://github.com/kubeflow/spark-operator/compare/v2.6.0...v2.6.1)
+
 ## [v2.6.0](https://github.com/kubeflow/spark-operator/tree/v2.6.0) (2026-11-10)
 
 ### Breaking Changes

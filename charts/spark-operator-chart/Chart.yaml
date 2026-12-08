@@ -18,9 +18,9 @@ name: spark-operator
 
 description: A Helm chart for Spark on Kubernetes operator.
 
-version: 2.6.0
+version: 2.6.1
 
-appVersion: 2.6.0
+appVersion: 2.6.1
 
 keywords:
 - apache spark
