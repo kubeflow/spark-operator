@@ -4,6 +4,7 @@
 
 ### Bug Fixes
 
+- fix(controller): keep driver ingress service names within the DNS label limit ([#3296](https://github.com/kubeflow/spark-operator/pull/3296) by [@harshrajdebug](https://github.com/harshrajdebug))
 - fix(controller): requeue terminated SparkApplication status conflicts quietly ([#3323](https://github.com/kubeflow/spark-operator/pull/3323) by [@BigSmoKe07](https://github.com/BigSmoKe07))
 - fix: serve metrics at the path set by --metrics-endpoint ([#3329](https://github.com/kubeflow/spark-operator/pull/3329) by [@bhavishyajain545](https://github.com/bhavishyajain545))
 - fix(controller): pass message format as the event note, not the action ([#3311](https://github.com/kubeflow/spark-operator/pull/3311) by [@ArnabDutta01](https://github.com/ArnabDutta01))
