@@ -333,6 +333,57 @@ var _ = Describe("Example SparkApplication", func() {
 		})
 	})
 
+	Context("spark-pi-dynamic-allocation", func() {
+		ctx := context.Background()
+		var app *v1beta2.SparkApplication
+
+		BeforeEach(func() {
+			app = loadSparkApplication(filepath.Join("..", "..", "examples", "spark-pi-dynamic-allocation.yaml"), "spark-pi-dynamic-allocation")
+			Expect(app.Spec.DynamicAllocation).NotTo(BeNil())
+			Expect(app.Spec.DynamicAllocation.MaxExecutors).NotTo(BeNil())
+
+			By("Creating SparkApplication")
+			Expect(k8sClient.Create(ctx, app)).To(Succeed())
+		})
+
+		AfterEach(func() {
+			By("Deleting SparkApplication")
+			Expect(k8sClient.Delete(ctx, app)).To(Succeed())
+		})
+
+		It("should complete with executors within the dynamic allocation bounds", func() {
+			key := types.NamespacedName{Namespace: app.Namespace, Name: app.Name}
+			maxExecutors := int(*app.Spec.DynamicAllocation.MaxExecutors)
+
+			By("Counting executor pods until the application completes")
+			maxSeen := 0
+			Eventually(func(g Gomega) {
+				podList := &corev1.PodList{}
+				g.Expect(k8sClient.List(ctx, podList, client.InNamespace(app.Namespace), client.MatchingLabels{
+					common.LabelSparkAppName: app.Name,
+					common.LabelSparkRole:    common.SparkRoleExecutor,
+				})).To(Succeed())
+				maxSeen = max(maxSeen, len(podList.Items))
+
+				current := &v1beta2.SparkApplication{}
+				g.Expect(k8sClient.Get(ctx, key, current)).To(Succeed())
+				switch current.Status.AppState.State {
+				case v1beta2.ApplicationStateFailed, v1beta2.ApplicationStateFailedSubmission:
+					StopTrying("application failed: " + current.Status.AppState.ErrorMessage).Now()
+				}
+				g.Expect(current.Status.AppState.State).To(Equal(v1beta2.ApplicationStateCompleted))
+			}).WithTimeout(WaitTimeout).WithPolling(PollInterval).Should(Succeed())
+
+			Expect(maxSeen).To(BeNumerically(">=", 1))
+			Expect(maxSeen).To(BeNumerically("<=", maxExecutors))
+
+			By("Checking out driver logs")
+			bytes, err := clientset.CoreV1().Pods(app.Namespace).GetLogs(util.GetDriverPodName(app), &corev1.PodLogOptions{}).Do(ctx).Raw()
+			Expect(err).NotTo(HaveOccurred())
+			Expect(string(bytes)).To(ContainSubstring("Pi is roughly 3"))
+		})
+	})
+
 	Context("fail-submission", func() {
 		ctx := context.Background()
 		path := filepath.Join("bad_examples", "fail-submission.yaml")
