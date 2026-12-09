@@ -384,6 +384,56 @@ var _ = Describe("Example SparkApplication", func() {
 		})
 	})
 
+	DescribeTable("memory overhead factor under old and new key names",
+		func(name string, setFactor func(app *v1beta2.SparkApplication)) {
+			ctx := context.Background()
+			app := loadSparkPi(name)
+			app.Spec.Driver.Memory = ptr.To("1g")
+			app.Spec.Executor.Memory = ptr.To("1g")
+			if app.Spec.SparkConf == nil {
+				app.Spec.SparkConf = map[string]string{}
+			}
+			app.Spec.SparkConf["spark.kubernetes.executor.deleteOnTermination"] = "false"
+			setFactor(app)
+
+			By("Creating SparkApplication")
+			Expect(k8sClient.Create(ctx, app)).To(Succeed())
+			DeferCleanup(k8sClient.Delete, ctx, app)
+
+			key := types.NamespacedName{Namespace: app.Namespace, Name: app.Name}
+			Expect(waitForSparkApplicationCompleted(ctx, key)).NotTo(HaveOccurred())
+
+			// 1g plus 0.5 overhead; the default factor would give 1g + 384Mi.
+			want := resource.MustParse("1536Mi")
+
+			By("Checking the driver pod memory request")
+			driverPod := &corev1.Pod{}
+			Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: app.Namespace, Name: util.GetDriverPodName(app)}, driverPod)).To(Succeed())
+			expectMemoryRequest(driverPod, common.SparkDriverContainerName, want)
+
+			By("Checking the executor pod memory requests")
+			podList := &corev1.PodList{}
+			Expect(k8sClient.List(ctx, podList, client.InNamespace(app.Namespace), client.MatchingLabels{
+				common.LabelSparkAppName: app.Name,
+				common.LabelSparkRole:    common.SparkRoleExecutor,
+			})).To(Succeed())
+			Expect(podList.Items).NotTo(BeEmpty())
+			for i := range podList.Items {
+				expectMemoryRequest(&podList.Items[i], common.Spark3DefaultExecutorContainerName, want)
+			}
+		},
+		Entry("spec.memoryOverheadFactor", "spark-pi-overhead-spec", func(app *v1beta2.SparkApplication) {
+			app.Spec.MemoryOverheadFactor = ptr.To("0.5")
+		}),
+		Entry("old key spark.kubernetes.memoryOverheadFactor", "spark-pi-overhead-old", func(app *v1beta2.SparkApplication) {
+			app.Spec.SparkConf["spark.kubernetes.memoryOverheadFactor"] = "0.5"
+		}),
+		Entry("new keys spark.{driver,executor}.memoryOverheadFactor", "spark-pi-overhead-new", func(app *v1beta2.SparkApplication) {
+			app.Spec.SparkConf["spark.driver.memoryOverheadFactor"] = "0.5"
+			app.Spec.SparkConf["spark.executor.memoryOverheadFactor"] = "0.5"
+		}),
+	)
+
 	Context("fail-submission", func() {
 		ctx := context.Background()
 		path := filepath.Join("bad_examples", "fail-submission.yaml")
@@ -822,4 +872,11 @@ func expectPodTemplateApplied(pod *corev1.Pod, template *corev1.PodTemplateSpec)
 	Expect(container).NotTo(BeNil())
 	Expect(container.Env).To(ContainElements(want.Env))
 	Expect(container.EnvFrom).To(ContainElements(want.EnvFrom))
+}
+
+func expectMemoryRequest(pod *corev1.Pod, containerName string, want resource.Quantity) {
+	container := containerByName(pod, containerName)
+	Expect(container).NotTo(BeNil(), "container %s in pod %s", containerName, pod.Name)
+	got := container.Resources.Requests.Memory()
+	Expect(got.Cmp(want)).To(BeZero(), "pod %s memory request %s, want %s", pod.Name, got.String(), want.String())
 }
