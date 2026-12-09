@@ -340,3 +340,46 @@ func TestShouldStartNextRun(t *testing.T) {
 		t.Fatalf("expected unset concurrency policy to be treated as Allow, got false")
 	}
 }
+
+var _ = Describe("ScheduledSparkApplication stored in client mode before the upgrade", func() {
+	It("should move to FailedValidation instead of creating a run", func() {
+		ctx := context.Background()
+		key := types.NamespacedName{Name: "test-client-mode", Namespace: "default"}
+		scheduledApp := &v1beta2.ScheduledSparkApplication{
+			ObjectMeta: metav1.ObjectMeta{Name: key.Name, Namespace: key.Namespace},
+			Spec: v1beta2.ScheduledSparkApplicationSpec{
+				Schedule:          "@every 1m",
+				ConcurrencyPolicy: v1beta2.ConcurrencyAllow,
+				Template: v1beta2.SparkApplicationSpec{
+					Type:                v1beta2.SparkApplicationTypeScala,
+					Mode:                v1beta2.DeployModeClient,
+					MainApplicationFile: ptr.To("local:///dummy.jar"),
+				},
+			},
+			Status: v1beta2.ScheduledSparkApplicationStatus{
+				ScheduleState: v1beta2.ScheduleStateScheduled,
+				NextRun:       metav1.NewTime(time.Now().Add(-time.Minute)),
+			},
+		}
+
+		// The fake client skips CRD validation, so it can hold an object stored before client mode was removed.
+		fakeClient := fake.NewClientBuilder().
+			WithScheme(k8sClient.Scheme()).
+			WithObjects(scheduledApp).
+			WithStatusSubresource(&v1beta2.ScheduledSparkApplication{}).
+			Build()
+		reconciler := NewReconciler(fakeClient.Scheme(), fakeClient, nil, clock.RealClock{}, Options{Namespaces: []string{"default"}, TimestampPrecision: "nanos"})
+
+		result, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(result).To(Equal(reconcile.Result{}))
+
+		Expect(fakeClient.Get(ctx, key, scheduledApp)).To(Succeed())
+		Expect(scheduledApp.Status.ScheduleState).To(Equal(v1beta2.ScheduleStateFailedValidation))
+		Expect(scheduledApp.Status.Reason).To(ContainSubstring("no longer supported"))
+
+		apps := &v1beta2.SparkApplicationList{}
+		Expect(fakeClient.List(ctx, apps, client.InNamespace(key.Namespace))).To(Succeed())
+		Expect(apps.Items).To(BeEmpty())
+	})
+})

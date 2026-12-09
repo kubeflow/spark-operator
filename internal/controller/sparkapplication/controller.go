@@ -755,6 +755,11 @@ func (r *Reconciler) reconcileTerminatedSparkApplication(ctx context.Context, re
 	}
 
 	if err := r.updateSparkApplicationStatus(ctx, old, app); err != nil {
+		// The informer cache can lag behind the previous status update; requeue until it catches up.
+		if errors.IsConflict(err) {
+			logger.V(1).Info("Conflict updating SparkApplication status, requeueing", "state", app.Status.AppState.State)
+			return ctrl.Result{Requeue: true}, nil
+		}
 		return ctrl.Result{Requeue: true}, err
 	}
 
@@ -964,9 +969,6 @@ func (r *Reconciler) getSparkApplication(ctx context.Context, key types.Namespac
 func (r *Reconciler) submitSparkApplication(ctx context.Context, app *v1beta2.SparkApplication) {
 	logger := log.FromContext(ctx)
 	logger.Info("Submitting SparkApplication", "state", app.Status.AppState.State)
-	if app.Spec.Mode == v1beta2.DeployModeClient {
-		logger.Info("Client mode is deprecated and will be removed in the next API version; use cluster mode or SparkConnect instead")
-	}
 
 	// SubmissionID must be set before creating any resources to ensure all the resources are labeled.
 	app.Status.SubmissionID = uuid.New().String()
@@ -990,6 +992,11 @@ func (r *Reconciler) submitSparkApplication(ctx context.Context, app *v1beta2.Sp
 		}
 		r.recordSparkApplicationEvent(app)
 	}()
+
+	if app.Spec.Mode == v1beta2.DeployModeClient || app.Spec.Mode == v1beta2.DeployModeInClusterClient {
+		submitErr = fmt.Errorf("%q mode is no longer supported; use cluster mode or SparkConnect instead", app.Spec.Mode)
+		return
+	}
 
 	if err := r.configWebUI(ctx, app); err != nil {
 		submitErr = fmt.Errorf("failed to configure web UI: %v", err)

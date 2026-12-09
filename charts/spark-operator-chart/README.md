@@ -1,6 +1,6 @@
 # spark-operator
 
-![Version: 2.6.0](https://img.shields.io/badge/Version-2.6.0-informational?style=flat-square) ![AppVersion: 2.6.0](https://img.shields.io/badge/AppVersion-2.6.0-informational?style=flat-square)
+![Version: 2.6.1](https://img.shields.io/badge/Version-2.6.1-informational?style=flat-square) ![AppVersion: 2.6.1](https://img.shields.io/badge/AppVersion-2.6.1-informational?style=flat-square)
 
 A Helm chart for Spark on Kubernetes operator.
 
@@ -61,6 +61,17 @@ helm upgrade [RELEASE_NAME] spark-operator/spark-operator [flags]
 
 See [helm upgrade](https://helm.sh/docs/helm/helm_upgrade) for command documentation.
 
+#### Upgrade note: the CRD upgrade hook now runs as non-root
+
+In chart versions after 2.6.0, the CRD upgrade hook Job (`hook.upgradeCrd: true`) runs with `runAsNonRoot: true` and `seccompProfile.type: RuntimeDefault`, and the `kubectl` hook image runs as UID `65534`.
+If `hook.image` resolves to an image whose default user is root — for example an older `kubectl` hook image pinned with `hook.image.tag`, or a custom or mirrored image without a numeric non-root `USER` — the kubelet refuses to start the hook container (`CreateContainerConfigError: container has runAsNonRoot and image will run as root`) and `helm install`/`helm upgrade` fails at the pre-install/pre-upgrade hook.
+
+To resolve this, do one of the following:
+
+- Use the hook image that matches the chart version (the default when `hook.image.tag` is unset), or rebuild your custom image with a numeric non-root `USER`.
+- Keep the image and run it as a non-root UID: `--set hook.securityContext.runAsUser=65534`.
+- As a last resort, `--set hook.securityContext.runAsNonRoot=false`. This does not pass the `restricted` Pod Security Standard.
+
 ### Uninstall the chart
 
 ```shell
@@ -77,9 +88,10 @@ See [helm uninstall](https://helm.sh/docs/helm/helm_uninstall) for command docum
 |-----|------|---------|-------------|
 | nameOverride | string | `""` | String to partially override release name. |
 | fullnameOverride | string | `""` | String to fully override release name. |
+| namespaceOverride | string | `""` | Namespace to deploy the operator's namespaced resources into. Defaults to the release namespace. The namespace must already exist; the chart does not create it. |
 | commonLabels | object | `{}` | Common labels to add to the resources. |
 | publicConfigMap.create | bool | `false` | Specifies whether to create the `kubeflow-spark-public` ConfigMap, together with a Role and RoleBinding that let all authenticated users read it. Its name is fixed so that clients can find it, so enable it for only one Spark Operator release per target namespace. |
-| publicConfigMap.namespace | string | `""` | Namespace to create the ConfigMap, Role and RoleBinding in, e.g. `kube-public`. Defaults to the release namespace. The namespace must already exist and the installing user must be allowed to create these resources in it. |
+| publicConfigMap.namespace | string | `""` | Namespace to create the ConfigMap, Role and RoleBinding in, e.g. `kube-public`. Defaults to `namespaceOverride`, or the release namespace if that is unset. The namespace must already exist and the installing user must be allowed to create these resources in it. |
 | image.registry | string | `"ghcr.io"` | Image registry. |
 | image.repository | string | `"kubeflow/spark-operator/controller"` | Image repository. |
 | image.tag | string | If not set, the chart appVersion will be used. | Image tag. |
@@ -95,6 +107,8 @@ See [helm uninstall](https://helm.sh/docs/helm/helm_uninstall) for command docum
 | hook.tolerations | list | `[]` | List of node taints to tolerate for the Helm hook Job. |
 | hook.labels | object | `{}` | Extra labels for the Helm hook Job pod. |
 | hook.annotations | object | `{}` | Extra annotations for the Helm hook Job pod. |
+| hook.podSecurityContext | object | `{}` | Security context for the Helm hook Job pod. |
+| hook.securityContext | object | `{"allowPrivilegeEscalation":false,"capabilities":{"drop":["ALL"]},"privileged":false,"readOnlyRootFilesystem":true,"runAsNonRoot":true,"seccompProfile":{"type":"RuntimeDefault"}}` | Security context for the Helm hook Job container. Keys left unset fall back to these hardened defaults; set a key explicitly (e.g. `runAsNonRoot: false`) to relax it. |
 | controller.replicas | int | `1` | Number of replicas of controller. |
 | controller.featureGates | list | `[{"enabled":false,"name":"PartialRestart"},{"enabled":false,"name":"LoadSparkDefaults"},{"enabled":false,"name":"RestSubmitter"},{"enabled":false,"name":"DefaultTimeToLive"}]` | Feature gates to enable or disable specific features. |
 | controller.revisionHistoryLimit | int | `10` | The number of old history to retain to allow rollback. |
