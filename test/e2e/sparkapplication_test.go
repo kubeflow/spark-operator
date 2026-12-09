@@ -18,6 +18,7 @@ package e2e_test
 
 import (
 	"context"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -31,6 +32,8 @@ import (
 	"k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/yaml"
 	clientretry "k8s.io/client-go/util/retry"
@@ -238,6 +241,95 @@ var _ = Describe("Example SparkApplication", func() {
 			Expect(err).NotTo(HaveOccurred())
 			Expect(bytes).NotTo(BeEmpty())
 			Expect(strings.Contains(string(bytes), "Pi is roughly 3")).To(BeTrue())
+		})
+	})
+
+	Context("spark-pi-pod-template", func() {
+		ctx := context.Background()
+		path := filepath.Join("..", "..", "examples", "spark-pi-pod-template.yaml")
+		var app *v1beta2.SparkApplication
+		var others []*unstructured.Unstructured
+
+		BeforeEach(func() {
+			By("Parsing objects from file")
+			app, others = nil, nil
+			file, err := os.Open(path)
+			Expect(err).NotTo(HaveOccurred())
+			defer func() {
+				_ = file.Close()
+			}()
+			decoder := yaml.NewYAMLOrJSONDecoder(file, 4096)
+			for {
+				obj := &unstructured.Unstructured{}
+				err := decoder.Decode(&obj.Object)
+				if err == io.EOF {
+					break
+				}
+				Expect(err).NotTo(HaveOccurred())
+				if len(obj.Object) == 0 {
+					continue
+				}
+				if obj.GetKind() == "SparkApplication" {
+					app = &v1beta2.SparkApplication{}
+					Expect(runtime.DefaultUnstructuredConverter.FromUnstructured(obj.Object, app)).To(Succeed())
+					continue
+				}
+				others = append(others, obj)
+			}
+			Expect(app).NotTo(BeNil())
+
+			By("Creating ConfigMaps and Secrets")
+			for _, obj := range others {
+				Expect(k8sClient.Create(ctx, obj)).To(Succeed())
+			}
+
+			By("Creating SparkApplication")
+			Expect(k8sClient.Create(ctx, app)).To(Succeed())
+		})
+
+		AfterEach(func() {
+			By("Deleting SparkApplication")
+			Expect(k8sClient.Delete(ctx, app)).To(Succeed())
+
+			By("Deleting ConfigMaps and Secrets")
+			for _, obj := range others {
+				Expect(k8sClient.Delete(ctx, obj)).To(Succeed())
+			}
+		})
+
+		It("should apply the pod templates to the driver and executor pods", func() {
+			key := types.NamespacedName{Namespace: app.Namespace, Name: app.Name}
+
+			By("Checking an executor pod while the application runs")
+			var executorPod *corev1.Pod
+			Eventually(func(g Gomega) {
+				podList := &corev1.PodList{}
+				g.Expect(k8sClient.List(ctx, podList, client.InNamespace(app.Namespace), client.MatchingLabels{
+					common.LabelSparkAppName: app.Name,
+					common.LabelSparkRole:    common.SparkRoleExecutor,
+				})).To(Succeed())
+				g.Expect(podList.Items).NotTo(BeEmpty())
+				executorPod = &podList.Items[0]
+			}).WithTimeout(3 * time.Minute).Should(Succeed())
+			expectPodTemplateApplied(executorPod, app.Spec.Executor.Template)
+			executor := containerByName(executorPod, app.Spec.Executor.Template.Spec.Containers[0].Name)
+			Expect(executor.VolumeMounts).To(ContainElement(HaveField("MountPath", "/mnt/disk1")))
+
+			By("Waiting for SparkApplication to complete")
+			Expect(waitForSparkApplicationCompleted(ctx, key)).NotTo(HaveOccurred())
+
+			By("Checking the driver pod")
+			driverPodName := util.GetDriverPodName(app)
+			driverPod := &corev1.Pod{}
+			Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: app.Namespace, Name: driverPodName}, driverPod)).To(Succeed())
+			expectPodTemplateApplied(driverPod, app.Spec.Driver.Template)
+			driver := containerByName(driverPod, app.Spec.Driver.Template.Spec.Containers[0].Name)
+			Expect(driver.Ports).To(ContainElement(HaveField("ContainerPort", int32(12345))))
+
+			By("Checking out driver logs")
+			bytes, err := clientset.CoreV1().Pods(app.Namespace).GetLogs(driverPodName, &corev1.PodLogOptions{}).Do(ctx).Raw()
+			Expect(err).NotTo(HaveOccurred())
+			Expect(string(bytes)).To(ContainSubstring("Pi is roughly 3"))
 		})
 	})
 
@@ -660,3 +752,23 @@ var _ = Describe("Example SparkApplication", func() {
 		})
 	})
 })
+
+// expectPodTemplateApplied checks that labels, annotations, security context, tolerations and env from template reached pod.
+func expectPodTemplateApplied(pod *corev1.Pod, template *corev1.PodTemplateSpec) {
+	Expect(template).NotTo(BeNil())
+	for k, v := range template.Labels {
+		Expect(pod.Labels).To(HaveKeyWithValue(k, v))
+	}
+	for k, v := range template.Annotations {
+		Expect(pod.Annotations).To(HaveKeyWithValue(k, v))
+	}
+	Expect(pod.Spec.SecurityContext).NotTo(BeNil())
+	Expect(pod.Spec.SecurityContext.RunAsUser).To(Equal(template.Spec.SecurityContext.RunAsUser))
+	Expect(pod.Spec.Tolerations).To(ContainElements(template.Spec.Tolerations))
+
+	want := template.Spec.Containers[0]
+	container := containerByName(pod, want.Name)
+	Expect(container).NotTo(BeNil())
+	Expect(container.Env).To(ContainElements(want.Env))
+	Expect(container.EnvFrom).To(ContainElements(want.EnvFrom))
+}
