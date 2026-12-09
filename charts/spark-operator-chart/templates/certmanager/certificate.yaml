@@ -36,7 +36,6 @@ spec:
     {{- else }}
     {{- toYaml .Values.certManager.issuerRef | nindent 4 }}
     {{- end }}
-  commonName: {{ include "spark-operator.webhook.serviceName" . }}.{{ include "spark-operator.namespace" . }}.svc
   dnsNames:
   - {{ include "spark-operator.webhook.serviceName" . }}.{{ include "spark-operator.namespace" . }}.svc
   - {{ include "spark-operator.webhook.serviceName" . }}.{{ include "spark-operator.namespace" . }}.svc.cluster.local

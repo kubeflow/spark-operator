@@ -144,9 +144,24 @@ tests:
       - equal:
           path: metadata.namespace
           value: spark-operator-system
-      - equal:
-          path: spec.commonName
-          value: spark-operator-webhook-svc.spark-operator-system.svc
+      - contains:
+          path: spec.dnsNames
+          content: spark-operator-webhook-svc.spark-operator-system.svc
       - contains:
           path: spec.dnsNames
           content: spark-operator-webhook-svc.spark-operator-system.svc.cluster.local
+
+  - it: Should not set `commonName`
+    capabilities:
+      apiVersions:
+        - cert-manager.io/v1/Certificate
+        - cert-manager.io/v1/Issuer
+    set:
+      certManager:
+        enable: true
+    asserts:
+      - notExists:
+          path: spec.commonName
+      - contains:
+          path: spec.dnsNames
+          content: spark-operator-webhook-svc.spark-operator.svc
