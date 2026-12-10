@@ -550,6 +550,16 @@ func TestPatchSparkPod_SparkConfigMap(t *testing.T) {
 				{
 					Name:  common.SparkDriverContainerName,
 					Image: "spark-driver:latest",
+					Env: []corev1.EnvVar{
+						{Name: common.EnvSparkConfDir, Value: "/opt/spark/conf"},
+						{Name: "LOG_CONFIG", Value: "$(SPARK_CONF_DIR)/log4j2.properties"},
+						{
+							Name: common.EnvSparkConfDir,
+							ValueFrom: &corev1.EnvVarSource{
+								FieldRef: &corev1.ObjectFieldSelector{FieldPath: "metadata.name"},
+							},
+						},
+					},
 				},
 			},
 		},
@@ -565,8 +575,10 @@ func TestPatchSparkPod_SparkConfigMap(t *testing.T) {
 	assert.NotNil(t, modifiedPod.Spec.Volumes[0].ConfigMap)
 	assert.Len(t, modifiedPod.Spec.Containers[0].VolumeMounts, 1)
 	assert.Equal(t, common.DefaultSparkConfDir, modifiedPod.Spec.Containers[0].VolumeMounts[0].MountPath)
-	assert.Len(t, modifiedPod.Spec.Containers[0].Env, 1)
-	assert.Equal(t, common.DefaultSparkConfDir, modifiedPod.Spec.Containers[0].Env[0].Value)
+	assert.Equal(t, []corev1.EnvVar{
+		{Name: common.EnvSparkConfDir, Value: common.DefaultSparkConfDir},
+		{Name: "LOG_CONFIG", Value: "$(SPARK_CONF_DIR)/log4j2.properties"},
+	}, modifiedPod.Spec.Containers[0].Env)
 }
 
 func TestPatchSparkPod_HadoopConfigMap(t *testing.T) {
