@@ -36,7 +36,7 @@ tests:
           create: true
     asserts:
       - failedTemplate:
-          errorMessage: "`metrics.enable` must be set to true when `podMonitor.create` is true."
+          errorMessage: "`prometheus.metrics.enable` must be set to true when `prometheus.podMonitor.create` is true."
 
   - it: Should fail if the cluster does not support `monitoring.coreos.com/v1/PodMonitor` even if`prometheus.podMonitor.create` and `prometheus.metrics.enable` are both true
     set:

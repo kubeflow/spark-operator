@@ -89,7 +89,7 @@ tests:
           path: spec.template.metadata.labels.key2
           value: value2
 
-  - it: Should add prometheus annotations if `metrics.enable` is true
+  - it: Should add prometheus annotations if `prometheus.metrics.enable` is true
     set:
       prometheus:
         metrics:
