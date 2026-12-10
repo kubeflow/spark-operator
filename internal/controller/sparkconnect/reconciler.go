@@ -431,8 +431,13 @@ func (r *Reconciler) mutateServerPod(ctx context.Context, conn *v1alpha1.SparkCo
 			return fmt.Errorf("failed to build spark connection args: %v", err)
 		}
 		container.Args = args
-		declareSparkConnectServerPorts(container, conn.Spec.SparkConf)
-		setDefaultSparkConnectServerProbes(container)
+		grpcPort := configuredContainerPort(conn.Spec.SparkConf, sparkConnectBindingPortKey, sparkConnectServerPort)
+		uiPort := configuredContainerPort(conn.Spec.SparkConf, common.SparkUIPortKey, common.DefaultSparkWebUIPort)
+		if strings.EqualFold(conn.Spec.SparkConf["spark.ui.enabled"], "false") {
+			uiPort = 0
+		}
+		declareSparkConnectServerPorts(container, grpcPort, uiPort)
+		setDefaultSparkConnectServerProbes(container, portOrDefault(grpcPort, sparkConnectServerPort))
 
 		// Setup environment variables.
 		container.Env = append(
@@ -512,16 +517,12 @@ func (r *Reconciler) mutateServerPod(ctx context.Context, conn *v1alpha1.SparkCo
 	return nil
 }
 
-func declareSparkConnectServerPorts(container *corev1.Container, sparkConf map[string]string) {
-	uiPort := int32(0)
-	if !strings.EqualFold(sparkConf["spark.ui.enabled"], "false") {
-		uiPort = configuredContainerPort(sparkConf, common.SparkUIPortKey, common.DefaultSparkWebUIPort)
-	}
+func declareSparkConnectServerPorts(container *corev1.Container, grpcPort, uiPort int32) {
 	for _, port := range []int32{
 		sparkConnectDriverRPCPort,
 		sparkConnectBlockManagerPort,
 		uiPort,
-		configuredContainerPort(sparkConf, sparkConnectBindingPortKey, sparkConnectServerPort),
+		grpcPort,
 	} {
 		if port == 0 {
 			continue
@@ -547,20 +548,27 @@ func configuredContainerPort(conf map[string]string, key string, defaultPort int
 	return int32(port)
 }
 
-func setDefaultSparkConnectServerProbes(container *corev1.Container) {
+func portOrDefault(port, fallback int32) int32 {
+	if port == 0 {
+		return fallback
+	}
+	return port
+}
+
+func setDefaultSparkConnectServerProbes(container *corev1.Container, grpcPort int32) {
 	if container.StartupProbe == nil {
-		container.StartupProbe = newSparkConnectServerStartupProbe()
+		container.StartupProbe = newSparkConnectServerStartupProbe(grpcPort)
 	}
 	if container.ReadinessProbe == nil {
-		container.ReadinessProbe = newSparkConnectServerReadinessProbe()
+		container.ReadinessProbe = newSparkConnectServerReadinessProbe(grpcPort)
 	}
 }
 
-func newSparkConnectServerStartupProbe() *corev1.Probe {
+func newSparkConnectServerStartupProbe(grpcPort int32) *corev1.Probe {
 	return &corev1.Probe{
 		ProbeHandler: corev1.ProbeHandler{
 			TCPSocket: &corev1.TCPSocketAction{
-				Port: intstr.FromInt(sparkConnectServerPort),
+				Port: intstr.FromInt32(grpcPort),
 			},
 		},
 		InitialDelaySeconds: 5,
@@ -570,11 +578,11 @@ func newSparkConnectServerStartupProbe() *corev1.Probe {
 	}
 }
 
-func newSparkConnectServerReadinessProbe() *corev1.Probe {
+func newSparkConnectServerReadinessProbe(grpcPort int32) *corev1.Probe {
 	return &corev1.Probe{
 		ProbeHandler: corev1.ProbeHandler{
 			TCPSocket: &corev1.TCPSocketAction{
-				Port: intstr.FromInt(sparkConnectServerPort),
+				Port: intstr.FromInt32(grpcPort),
 			},
 		},
 		PeriodSeconds:    10,
@@ -622,6 +630,8 @@ func (r *Reconciler) createOrUpdateServerService(ctx context.Context, conn *v1al
 // mutateServerService mutates the server service for the SparkConnect resource.
 func (r *Reconciler) mutateServerService(_ context.Context, conn *v1alpha1.SparkConnect, svc *corev1.Service) error {
 	if svc.CreationTimestamp.IsZero() {
+		grpcPort := configuredContainerPort(conn.Spec.SparkConf, sparkConnectBindingPortKey, sparkConnectServerPort)
+		uiPort := configuredContainerPort(conn.Spec.SparkConf, common.SparkUIPortKey, common.DefaultSparkWebUIPort)
 		svc.Spec.Ports = []corev1.ServicePort{
 			{
 				Name:        "driver-rpc",
@@ -640,14 +650,14 @@ func (r *Reconciler) mutateServerService(_ context.Context, conn *v1alpha1.Spark
 			{
 				Name:        "web-ui",
 				Port:        common.DefaultSparkWebUIPort,
-				TargetPort:  intstr.FromInt32(common.DefaultSparkWebUIPort),
+				TargetPort:  intstr.FromInt32(portOrDefault(uiPort, common.DefaultSparkWebUIPort)),
 				Protocol:    corev1.ProtocolTCP,
 				AppProtocol: ptr.To("http"),
 			},
 			{
 				Name:        "spark-connect-server",
 				Port:        sparkConnectServerPort,
-				TargetPort:  intstr.FromInt(sparkConnectServerPort),
+				TargetPort:  intstr.FromInt32(portOrDefault(grpcPort, sparkConnectServerPort)),
 				Protocol:    corev1.ProtocolTCP,
 				AppProtocol: ptr.To("grpc"),
 			},

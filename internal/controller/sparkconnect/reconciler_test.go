@@ -116,6 +116,23 @@ var _ = Describe("mutateServerService", func() {
 			}
 		})
 
+		It("routes stable service ports to the configured Spark ports", func() {
+			conn.Spec.SparkConf = map[string]string{
+				sparkConnectBindingPortKey: "16002",
+				common.SparkUIPortKey:      "14040",
+			}
+			svc := &corev1.Service{ObjectMeta: metav1.ObjectMeta{Namespace: conn.Namespace}}
+			Expect(reconciler.mutateServerService(context.TODO(), conn, svc)).To(Succeed())
+			ports := make(map[string]corev1.ServicePort, len(svc.Spec.Ports))
+			for _, port := range svc.Spec.Ports {
+				ports[port.Name] = port
+			}
+			Expect(ports["spark-connect-server"].Port).To(Equal(int32(sparkConnectServerPort)))
+			Expect(ports["spark-connect-server"].TargetPort).To(Equal(intstr.FromInt(16002)))
+			Expect(ports["web-ui"].Port).To(Equal(common.DefaultSparkWebUIPort))
+			Expect(ports["web-ui"].TargetPort).To(Equal(intstr.FromInt(14040)))
+		})
+
 		It("should set selector labels", func() {
 			svc := &corev1.Service{
 				ObjectMeta: metav1.ObjectMeta{
@@ -238,6 +255,8 @@ var _ = Describe("mutateServerPod", func() {
 				corev1.ContainerPort{ContainerPort: 7079, Protocol: corev1.ProtocolTCP},
 				corev1.ContainerPort{ContainerPort: 16002, Protocol: corev1.ProtocolTCP},
 			))
+			Expect(container.StartupProbe.TCPSocket.Port).To(Equal(intstr.FromInt(16002)))
+			Expect(container.ReadinessProbe.TCPSocket.Port).To(Equal(intstr.FromInt(16002)))
 		})
 
 		It("should pass each generated option as a separate container argument", func() {
