@@ -198,6 +198,38 @@ var _ = Describe("mutateServerPod", func() {
 	})
 
 	Context("when creating a new server pod", func() {
+		It("declares the Spark ports without duplicating a TCP port supplied by the template", func() {
+			userPort := corev1.ContainerPort{Name: "grpc", ContainerPort: sparkConnectServerPort, Protocol: corev1.ProtocolTCP}
+			conn.Spec.Server.Template = &corev1.PodTemplateSpec{Spec: corev1.PodSpec{
+				Containers: []corev1.Container{{Name: common.SparkDriverContainerName, Ports: []corev1.ContainerPort{userPort}}},
+			}}
+			pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: conn.Namespace}}
+
+			Expect(reconciler.mutateServerPod(context.TODO(), conn, pod)).To(Succeed())
+			Expect(pod.Spec.Containers[0].Ports).To(ConsistOf(
+				userPort,
+				corev1.ContainerPort{ContainerPort: 7078, Protocol: corev1.ProtocolTCP},
+				corev1.ContainerPort{ContainerPort: 7079, Protocol: corev1.ProtocolTCP},
+				corev1.ContainerPort{ContainerPort: 4040, Protocol: corev1.ProtocolTCP},
+			))
+		})
+
+		It("declares a configured gRPC port and omits the disabled UI port", func() {
+			conn.Spec.SparkConf = map[string]string{
+				sparkConnectBindingPortKey: "16002",
+				"spark.ui.enabled":         "false",
+			}
+			pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: conn.Namespace}}
+
+			Expect(reconciler.mutateServerPod(context.TODO(), conn, pod)).To(Succeed())
+			container := pod.Spec.Containers[0]
+			Expect(container.Ports).To(ConsistOf(
+				corev1.ContainerPort{ContainerPort: 7078, Protocol: corev1.ProtocolTCP},
+				corev1.ContainerPort{ContainerPort: 7079, Protocol: corev1.ProtocolTCP},
+				corev1.ContainerPort{ContainerPort: 16002, Protocol: corev1.ProtocolTCP},
+			))
+		})
+
 		It("should pass each generated option as a separate container argument", func() {
 			redactionRegex := "(?i)secret|password|token|access[.]key"
 			conn.Spec.SparkConf = map[string]string{
