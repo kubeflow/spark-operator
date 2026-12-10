@@ -22,23 +22,70 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"testing"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	"github.com/stretchr/testify/require"
 
 	corev1 "k8s.io/api/core/v1"
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"github.com/kubeflow/spark-operator/v2/api/v1alpha1"
 	"github.com/kubeflow/spark-operator/v2/pkg/common"
 )
+
+func TestReconcileReportsInvalidS3ACredentialsWhenRecreatingServerPod(t *testing.T) {
+	s := runtime.NewScheme()
+	require.NoError(t, corev1.AddToScheme(s))
+	require.NoError(t, v1alpha1.AddToScheme(s))
+	const conditionType = string(v1alpha1.SparkConnectConditionServerPodReady)
+	conn := &v1alpha1.SparkConnect{
+		ObjectMeta: metav1.ObjectMeta{Name: "example", Namespace: "default", Generation: 2},
+		Spec: v1alpha1.SparkConnectSpec{
+			Image:      ptr.To("spark:example"),
+			HadoopConf: map[string]string{"fs.s3a.secret.key": "$DUMMY_SECRET"},
+		},
+		Status: v1alpha1.SparkConnectStatus{
+			State: v1alpha1.SparkConnectStateReady,
+			Conditions: []metav1.Condition{{
+				Type: conditionType, Status: metav1.ConditionTrue, Reason: "ServerPodReady",
+			}},
+		},
+	}
+	kubeClient := fake.NewClientBuilder().WithScheme(s).WithObjects(conn).WithStatusSubresource(conn).Build()
+	r := &Reconciler{client: kubeClient, scheme: s}
+	key := client.ObjectKeyFromObject(conn)
+	_, err := r.Reconcile(t.Context(), reconcile.Request{NamespacedName: key})
+	require.ErrorContains(t, err, "fs.s3a.secret.key")
+	require.NotContains(t, err.Error(), "$DUMMY_SECRET")
+	require.NoError(t, kubeClient.Get(t.Context(), key, conn))
+	require.Equal(t, v1alpha1.SparkConnectStateNotReady, conn.Status.State)
+	condition := meta.FindStatusCondition(conn.Status.Conditions, conditionType)
+	require.NotNil(t, condition)
+	require.Equal(t, metav1.ConditionFalse, condition.Status)
+	require.Equal(t, "InvalidS3ACredentialReference", condition.Reason)
+	require.Equal(t, conn.Generation, condition.ObservedGeneration)
+	require.Contains(t, condition.Message, "fs.s3a.secret.key")
+	require.NotContains(t, condition.Message, "$DUMMY_SECRET")
+
+	resourceVersion := conn.ResourceVersion
+	_, err = r.Reconcile(t.Context(), reconcile.Request{NamespacedName: key})
+	require.ErrorContains(t, err, "fs.s3a.secret.key")
+	require.NoError(t, kubeClient.Get(t.Context(), key, conn))
+	require.Equal(t, resourceVersion, conn.ResourceVersion)
+}
 
 var _ = Describe("mutateServerService", func() {
 	var (
