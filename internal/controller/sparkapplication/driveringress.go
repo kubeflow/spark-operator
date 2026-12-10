@@ -22,6 +22,7 @@ import (
 	"maps"
 	"net/url"
 	"regexp"
+	"strings"
 
 	corev1 "k8s.io/api/core/v1"
 	extensionsv1beta1 "k8s.io/api/extensions/v1beta1"
@@ -29,6 +30,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/intstr"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
@@ -69,13 +71,18 @@ const (
 	nginxRewriteTargetAnnotation  = "nginx.ingress.kubernetes.io/rewrite-target"
 )
 
-func ingressPathAndAnnotations(path string, annotations map[string]string) (string, networkingv1.PathType, map[string]string) {
+func ingressPathAndAnnotations(path string, annotations map[string]string) (string, networkingv1.PathType, map[string]string, error) {
 	result := maps.Clone(annotations)
 	if annotations[disableNginxRewriteAnnotation] == "true" {
 		if path == "" {
 			path = "/"
 		}
-		return path, networkingv1.PathTypePrefix, result
+		if !strings.HasPrefix(path, "/") || strings.Contains(path, "//") ||
+			strings.Contains(path, "/./") || strings.Contains(path, "/../") ||
+			strings.Contains(strings.ToLower(path), "%2f") || strings.HasSuffix(path, "/.") || strings.HasSuffix(path, "/..") {
+			return "", "", nil, fmt.Errorf("Ingress path %q is invalid for a Prefix rule with nginx rewrites disabled", path)
+		}
+		return path, networkingv1.PathTypePrefix, result, nil
 	}
 	if path != "" && path != "/" {
 		if result == nil {
@@ -84,7 +91,7 @@ func ingressPathAndAnnotations(path string, annotations map[string]string) (stri
 		result[nginxRewriteTargetAnnotation] = "/$2"
 		path += "(/|$)(.*)"
 	}
-	return path, networkingv1.PathTypeImplementationSpecific, result
+	return path, networkingv1.PathTypeImplementationSpecific, result, nil
 }
 
 func getDriverIngressURL(ingressURLFormat string, app *v1beta2.SparkApplication) (*url.URL, error) {
@@ -135,7 +142,10 @@ func (r *Reconciler) createDriverIngress(ctx context.Context, app *v1beta2.Spark
 func (r *Reconciler) createDriverIngressV1(ctx context.Context, app *v1beta2.SparkApplication, service SparkService, ingressName string, ingressURL *url.URL, ingressClassName string, ingressTLS []networkingv1.IngressTLS, ingressAnnotations map[string]string) (*SparkIngress, error) {
 	logger := log.FromContext(ctx)
 
-	ingressURLPath, pathType, ingressResourceAnnotations := ingressPathAndAnnotations(ingressURL.Path, ingressAnnotations)
+	ingressURLPath, pathType, ingressResourceAnnotations, err := ingressPathAndAnnotations(ingressURL.Path, ingressAnnotations)
+	if err != nil {
+		return nil, err
+	}
 	ingressTLSHosts := ingressTLS
 
 	ingress := &networkingv1.Ingress{
@@ -180,7 +190,7 @@ func (r *Reconciler) createDriverIngressV1(ctx context.Context, app *v1beta2.Spa
 	}
 
 	existingIngress := &networkingv1.Ingress{}
-	err := r.client.Get(ctx, client.ObjectKeyFromObject(ingress), existingIngress)
+	err = r.client.Get(ctx, client.ObjectKeyFromObject(ingress), existingIngress)
 	if err != nil {
 		if !errors.IsNotFound(err) {
 			return nil, fmt.Errorf("failed to get ingress %s/%s: %v", ingress.Namespace, ingress.Name, err)
@@ -218,7 +228,14 @@ func (r *Reconciler) createDriverIngressV1(ctx context.Context, app *v1beta2.Spa
 func (r *Reconciler) createDriverIngressLegacy(ctx context.Context, app *v1beta2.SparkApplication, service SparkService, ingressName string, ingressURL *url.URL, ingressTLS []networkingv1.IngressTLS, ingressAnnotations map[string]string) (*SparkIngress, error) {
 	logger := log.FromContext(ctx)
 
-	ingressURLPath, _, ingressResourceAnnotations := ingressPathAndAnnotations(ingressURL.Path, ingressAnnotations)
+	ingressURLPath, pathType, ingressResourceAnnotations, err := ingressPathAndAnnotations(ingressURL.Path, ingressAnnotations)
+	if err != nil {
+		return nil, err
+	}
+	var legacyPathType *extensionsv1beta1.PathType
+	if pathType == networkingv1.PathTypePrefix {
+		legacyPathType = ptr.To(extensionsv1beta1.PathTypePrefix)
+	}
 	ingressTLSHosts := ingressTLS
 
 	ingress := &extensionsv1beta1.Ingress{
@@ -241,7 +258,8 @@ func (r *Reconciler) createDriverIngressLegacy(ctx context.Context, app *v1beta2
 									IntVal: service.servicePort,
 								},
 							},
-							Path: ingressURLPath,
+							Path:     ingressURLPath,
+							PathType: legacyPathType,
 						}},
 					},
 				},
@@ -257,7 +275,7 @@ func (r *Reconciler) createDriverIngressLegacy(ctx context.Context, app *v1beta2
 		ingress.Spec.TLS = convertIngressTLSHostsToLegacy(ingressTLSHosts)
 	}
 	existingLegacyIngress := &extensionsv1beta1.Ingress{}
-	err := r.client.Get(ctx, client.ObjectKeyFromObject(ingress), existingLegacyIngress)
+	err = r.client.Get(ctx, client.ObjectKeyFromObject(ingress), existingLegacyIngress)
 	if err != nil {
 		if !errors.IsNotFound(err) {
 			return nil, fmt.Errorf("failed to get ingress %s/%s: %v", ingress.Namespace, ingress.Name, err)

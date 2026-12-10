@@ -645,6 +645,12 @@ rewrite rule by default. Set the
 to use the configured path as a prefix. Configure any required prefix stripping
 in your Ingress controller.
 
+The chart's annotations are used when the corresponding application annotation
+map is empty. If the application sets any Ingress annotations, include the
+rewrite opt-out in that map. The expanded URL must have a valid Kubernetes
+`Prefix` path. Use `{{$appName}}` if the path needs an identifier before Spark
+reports `{{$appId}}`.
+
 ## Monitoring
 
 The operator supports using the Spark metric system to expose metrics to a variety of sinks. Particularly, it is able to automatically configure the metric system to expose metrics to [Prometheus](https://prometheus.io/). Specifically, the field `.spec.monitoring` specifies how application monitoring is handled and particularly how metrics are to be reported. The metric system is configured through the configuration file `metrics.properties`, which gets its content from the field `.spec.monitoring.metricsProperties`. The content of [metrics.properties](https://github.com/kubeflow/spark-operator/blob/master/spark-docker/conf/metrics.properties) will be used by default if `.spec.monitoring.metricsProperties` is not specified. `.spec.monitoring.metricsPropertiesFile` overwrite the value `spark.metrics.conf` in spark.properties, and will not use content from `.spec.monitoring.metricsProperties`. You can choose to enable or disable reporting driver and executor metrics using the fields `.spec.monitoring.exposeDriverMetrics` and `.spec.monitoring.exposeExecutorMetrics`, respectively.
