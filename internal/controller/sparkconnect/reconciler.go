@@ -18,6 +18,7 @@ package sparkconnect
 
 import (
 	"context"
+	stderrors "errors"
 	"fmt"
 	"maps"
 	"strings"
@@ -244,6 +245,11 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (reconcile
 	}
 
 	if err := r.createOrUpdateServerPod(ctx, conn); err != nil {
+		if invalid, ok := stderrors.AsType[invalidS3ACredentialReference](err); ok {
+			if statusErr := r.markInvalidS3ACredentials(ctx, old, conn, invalid); statusErr != nil {
+				return reconcile.Result{}, stderrors.Join(err, statusErr)
+			}
+		}
 		return reconcile.Result{}, err
 	}
 
@@ -260,6 +266,25 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (reconcile
 	}
 
 	return reconcile.Result{}, nil
+}
+
+func (r *Reconciler) markInvalidS3ACredentials(ctx context.Context, old, conn *v1alpha1.SparkConnect, invalid invalidS3ACredentialReference) error {
+	conn.Status.State = v1alpha1.SparkConnectStateNotReady
+	meta.SetStatusCondition(&conn.Status.Conditions, metav1.Condition{
+		Type:               string(v1alpha1.SparkConnectConditionServerPodReady),
+		Status:             metav1.ConditionFalse,
+		Reason:             "InvalidS3ACredentialReference",
+		Message:            invalid.Error(),
+		ObservedGeneration: conn.Generation,
+	})
+	if equality.Semantic.DeepEqual(old.Status, conn.Status) {
+		return nil
+	}
+	conn.Status.LastUpdateTime = metav1.Now()
+	if err := r.client.Status().Update(ctx, conn); err != nil {
+		return fmt.Errorf("failed to update SparkConnect status: %w", err)
+	}
+	return nil
 }
 
 // createOrUpdateConfigMap creates or updates the ConfigMap for the SparkConnect resource.
@@ -326,12 +351,12 @@ func (r *Reconciler) createOrUpdateServerPod(ctx context.Context, conn *v1alpha1
 	_, err := controllerutil.CreateOrUpdate(ctx, r.client, pod, func() error {
 		// Mutate server pod.
 		if err := r.mutateServerPod(ctx, conn, pod); err != nil {
-			return fmt.Errorf("failed to build server pod: %v", err)
+			return fmt.Errorf("failed to build server pod: %w", err)
 		}
 		return nil
 	})
 	if err != nil {
-		return fmt.Errorf("failed to create or update server pod: %v", err)
+		return fmt.Errorf("failed to create or update server pod: %w", err)
 	}
 
 	// Update SparkConnect status.
@@ -423,7 +448,7 @@ func (r *Reconciler) mutateServerPod(ctx context.Context, conn *v1alpha1.SparkCo
 		container.Command = []string{"bash", "-c", sparkConnectServerEntrypointScript, sparkConnectServerProcessName}
 		args, err := buildStartConnectServerArgs(conn)
 		if err != nil {
-			return fmt.Errorf("failed to build spark connection args: %v", err)
+			return fmt.Errorf("failed to build spark connection args: %w", err)
 		}
 		container.Args = args
 		setDefaultSparkConnectServerProbes(container)

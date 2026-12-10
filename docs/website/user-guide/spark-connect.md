@@ -161,6 +161,9 @@ container starts:
 S3A credential settings such as `fs.s3a.secret.key` reject bare shell references
 (`$VAR` or `${VAR}`). Use Hadoop's `${env.VAR}` syntax to resolve a variable
 where Hadoop reads the configuration, or use an S3A credentials provider.
+Update any existing SparkConnect resource with a bare S3A credential reference
+before the server Pod needs to be recreated. If recreation encounters such a
+reference, the resource reports `NotReady` and identifies the configuration key.
 
 The server container defines `POD_IP` and `SPARK_NO_DAEMONIZE`, along with any
 variables set in `.spec.server.template`. Escape a value that must reach Spark
