@@ -591,8 +591,26 @@ func TestCreateDriverIngressWithoutNginxRewrite(t *testing.T) {
 			Namespace: app.Namespace,
 			Name:      result.ingressName,
 		}, ingress))
-		assert.Equal(t, ingressURL.Path, ingress.Spec.Rules[0].HTTP.Paths[0].Path)
+		path := ingress.Spec.Rules[0].HTTP.Paths[0]
+		assert.Equal(t, ingressURL.Path, path.Path)
+		assert.Equal(t, ptr.To(extensionsv1beta1.PathTypePrefix), path.PathType)
 		assert.Equal(t, annotations, ingress.Annotations)
+	})
+}
+
+func TestIngressPathAndAnnotations(t *testing.T) {
+	t.Run("default nginx rewrite", func(t *testing.T) {
+		path, pathType, annotations, err := ingressPathAndAnnotations("/spark/my-job", nil)
+		require.NoError(t, err)
+		assert.Equal(t, "/spark/my-job(/|$)(.*)", path)
+		assert.Equal(t, networkingv1.PathTypeImplementationSpecific, pathType)
+		assert.Equal(t, "/$2", annotations[nginxRewriteTargetAnnotation])
+	})
+	t.Run("missing Spark application ID", func(t *testing.T) {
+		url, err := getDriverIngressURL("https://spark.example.com/spark/{{$appId}}/ui", &v1beta2.SparkApplication{})
+		require.NoError(t, err)
+		_, _, _, err = ingressPathAndAnnotations(url.Path, map[string]string{disableNginxRewriteAnnotation: "true"})
+		require.ErrorContains(t, err, `Ingress path "/spark//ui" is invalid for a Prefix rule`)
 	})
 }
 
