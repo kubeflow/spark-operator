@@ -91,6 +91,12 @@ spec:
 
 There are two ways to add Hadoop configuration: setting individual Hadoop configuration properties using the optional field `.spec.hadoopConf` or mounting a special Kubernetes ConfigMap storing Hadoop configuration files (e.g.  `core-site.xml`) using the optional field `.spec.hadoopConfigMap`. The operator automatically adds the prefix `spark.hadoop.` to the names of individual Hadoop configuration properties in `.spec.hadoopConf`. If  `.spec.hadoopConfigMap` is used, additionally to mounting the ConfigMap into the driver and executors, the operator additionally sets the environment variable `HADOOP_CONF_DIR` to point to the mount path of the ConfigMap.
 
+The operator passes the values in `.spec.sparkConf` and `.spec.hadoopConf` as
+arguments without shell expansion. S3A credential settings such as
+`fs.s3a.secret.key` reject shell references (`$VAR` or `${VAR}`). Use Hadoop's
+`${env.VAR}` syntax with the variable set in the process that reads the Hadoop
+configuration, or use an S3A credentials provider.
+
 The following is an example showing the use of individual Hadoop configuration properties:
 
 ```yaml
