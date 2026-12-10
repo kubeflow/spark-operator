@@ -31,6 +31,10 @@ type sparkConnectOptionFunc func(*v1alpha1.SparkConnect) ([]string, error)
 
 // buildStartConnectServerArgs returns the arguments for starting Spark Connect server.
 func buildStartConnectServerArgs(conn *v1alpha1.SparkConnect) ([]string, error) {
+	if err := util.ValidateS3ACredentialReferences(conn.Spec.SparkConf, conn.Spec.HadoopConf); err != nil {
+		return nil, err
+	}
+
 	optionFuncs := []sparkConnectOptionFunc{
 		masterOption,
 		namespaceOption,

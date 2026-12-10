@@ -104,7 +104,7 @@ func (v *ScheduledSparkApplicationValidator) ValidateDelete(ctx context.Context,
 }
 
 func (v *ScheduledSparkApplicationValidator) validate(app *v1beta2.ScheduledSparkApplication) error {
-	if err := validateSparkConf(app.Spec.Template.SparkConf, app.Namespace); err != nil {
+	if err := validateSparkConf(app.Spec.Template.SparkConf, app.Spec.Template.HadoopConf, app.Namespace); err != nil {
 		return err
 	}
 	return validateConfigMaps(&app.Spec.Template, field.NewPath("spec", "template"))
