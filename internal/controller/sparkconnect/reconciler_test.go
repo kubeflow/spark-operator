@@ -214,6 +214,16 @@ var _ = Describe("mutateServerPod", func() {
 			))
 		})
 
+		It("declares the configured Spark UI port instead of the default", func() {
+			conn.Spec.SparkConf = map[string]string{common.SparkUIPortKey: "14040"}
+			pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: conn.Namespace}}
+
+			Expect(reconciler.mutateServerPod(context.TODO(), conn, pod)).To(Succeed())
+			ports := pod.Spec.Containers[0].Ports
+			Expect(ports).To(ContainElement(corev1.ContainerPort{ContainerPort: 14040, Protocol: corev1.ProtocolTCP}))
+			Expect(ports).NotTo(ContainElement(corev1.ContainerPort{ContainerPort: 4040, Protocol: corev1.ProtocolTCP}))
+		})
+
 		It("declares a configured gRPC port and omits the disabled UI port", func() {
 			conn.Spec.SparkConf = map[string]string{
 				sparkConnectBindingPortKey: "16002",
