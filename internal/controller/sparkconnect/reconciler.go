@@ -20,6 +20,8 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"slices"
+	"strconv"
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
@@ -52,7 +54,10 @@ import (
 const (
 	ExecutorPodTemplateFileName = "executor-pod-template.yaml"
 
-	sparkConnectServerPort = 15002
+	sparkConnectServerPort       = 15002
+	sparkConnectDriverRPCPort    = 7078
+	sparkConnectBlockManagerPort = 7079
+	sparkConnectBindingPortKey   = "spark.connect.grpc.binding.port"
 
 	// sparkConnectServerProcessName is passed as $0 to the entrypoint shell so that
 	// shell diagnostics are attributed to a meaningful name.
@@ -426,6 +431,7 @@ func (r *Reconciler) mutateServerPod(ctx context.Context, conn *v1alpha1.SparkCo
 			return fmt.Errorf("failed to build spark connection args: %v", err)
 		}
 		container.Args = args
+		declareSparkConnectServerPorts(container, conn.Spec.SparkConf)
 		setDefaultSparkConnectServerProbes(container)
 
 		// Setup environment variables.
@@ -506,6 +512,41 @@ func (r *Reconciler) mutateServerPod(ctx context.Context, conn *v1alpha1.SparkCo
 	return nil
 }
 
+func declareSparkConnectServerPorts(container *corev1.Container, sparkConf map[string]string) {
+	uiPort := int32(0)
+	if !strings.EqualFold(sparkConf["spark.ui.enabled"], "false") {
+		uiPort = configuredContainerPort(sparkConf, common.SparkUIPortKey, common.DefaultSparkWebUIPort)
+	}
+	for _, port := range []int32{
+		sparkConnectDriverRPCPort,
+		sparkConnectBlockManagerPort,
+		uiPort,
+		configuredContainerPort(sparkConf, sparkConnectBindingPortKey, sparkConnectServerPort),
+	} {
+		if port == 0 {
+			continue
+		}
+		if slices.ContainsFunc(container.Ports, func(existing corev1.ContainerPort) bool {
+			return existing.ContainerPort == port && (existing.Protocol == "" || existing.Protocol == corev1.ProtocolTCP)
+		}) {
+			continue
+		}
+		container.Ports = append(container.Ports, corev1.ContainerPort{ContainerPort: port, Protocol: corev1.ProtocolTCP})
+	}
+}
+
+func configuredContainerPort(conf map[string]string, key string, defaultPort int32) int32 {
+	value, present := conf[key]
+	if !present {
+		return defaultPort
+	}
+	port, err := strconv.ParseUint(strings.TrimSpace(value), 10, 16)
+	if err != nil {
+		return 0
+	}
+	return int32(port)
+}
+
 func setDefaultSparkConnectServerProbes(container *corev1.Container) {
 	if container.StartupProbe == nil {
 		container.StartupProbe = newSparkConnectServerStartupProbe()
@@ -584,22 +625,22 @@ func (r *Reconciler) mutateServerService(_ context.Context, conn *v1alpha1.Spark
 		svc.Spec.Ports = []corev1.ServicePort{
 			{
 				Name:        "driver-rpc",
-				Port:        7078,
-				TargetPort:  intstr.FromInt(7078),
+				Port:        sparkConnectDriverRPCPort,
+				TargetPort:  intstr.FromInt(sparkConnectDriverRPCPort),
 				Protocol:    corev1.ProtocolTCP,
 				AppProtocol: ptr.To("tcp"),
 			},
 			{
 				Name:        "blockmanager",
-				Port:        7079,
-				TargetPort:  intstr.FromInt(7079),
+				Port:        sparkConnectBlockManagerPort,
+				TargetPort:  intstr.FromInt(sparkConnectBlockManagerPort),
 				Protocol:    corev1.ProtocolTCP,
 				AppProtocol: ptr.To("tcp"),
 			},
 			{
 				Name:        "web-ui",
-				Port:        4040,
-				TargetPort:  intstr.FromInt(4040),
+				Port:        common.DefaultSparkWebUIPort,
+				TargetPort:  intstr.FromInt32(common.DefaultSparkWebUIPort),
 				Protocol:    corev1.ProtocolTCP,
 				AppProtocol: ptr.To("http"),
 			},
