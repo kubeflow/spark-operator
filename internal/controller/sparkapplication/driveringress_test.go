@@ -547,6 +547,55 @@ func TestDriverIngressAnnotationPrecedence(t *testing.T) {
 	}
 }
 
+func TestCreateDriverIngressWithoutNginxRewrite(t *testing.T) {
+	scheme := runtime.NewScheme()
+	require.NoError(t, networkingv1.AddToScheme(scheme))
+	require.NoError(t, extensionsv1beta1.AddToScheme(scheme))
+	ingressURL := &url.URL{Scheme: "https", Host: "spark.example.com", Path: "/spark/my-job"}
+	app := &v1beta2.SparkApplication{ObjectMeta: metav1.ObjectMeta{Name: "my-job", Namespace: "default"}}
+	service := SparkService{serviceName: "my-job-ui", servicePort: 4040}
+	annotations := map[string]string{
+		disableNginxRewriteAnnotation: "true",
+		"example.com/middleware":      "strip-spark-prefix",
+	}
+
+	t.Run("networking v1", func(t *testing.T) {
+		kubeClient := fake.NewClientBuilder().WithScheme(scheme).Build()
+		reconciler := Reconciler{client: kubeClient}
+		result, err := reconciler.createDriverIngressV1(
+			t.Context(), app, service, "my-job-ing", ingressURL, "traefik", nil, annotations,
+		)
+		require.NoError(t, err)
+
+		ingress := &networkingv1.Ingress{}
+		require.NoError(t, kubeClient.Get(t.Context(), client.ObjectKey{
+			Namespace: app.Namespace,
+			Name:      result.ingressName,
+		}, ingress))
+		path := ingress.Spec.Rules[0].HTTP.Paths[0]
+		assert.Equal(t, ingressURL.Path, path.Path)
+		assert.Equal(t, ptr.To(networkingv1.PathTypePrefix), path.PathType)
+		assert.Equal(t, annotations, ingress.Annotations)
+	})
+
+	t.Run("legacy", func(t *testing.T) {
+		kubeClient := fake.NewClientBuilder().WithScheme(scheme).Build()
+		reconciler := Reconciler{client: kubeClient}
+		result, err := reconciler.createDriverIngressLegacy(
+			t.Context(), app, service, "my-job-ing", ingressURL, nil, annotations,
+		)
+		require.NoError(t, err)
+
+		ingress := &extensionsv1beta1.Ingress{}
+		require.NoError(t, kubeClient.Get(t.Context(), client.ObjectKey{
+			Namespace: app.Namespace,
+			Name:      result.ingressName,
+		}, ingress))
+		assert.Equal(t, ingressURL.Path, ingress.Spec.Rules[0].HTTP.Paths[0].Path)
+		assert.Equal(t, annotations, ingress.Annotations)
+	})
+}
+
 // TestDriverIngressAnnotationMutationPrevention tests that modifying annotations doesn't corrupt source
 func TestDriverIngressAnnotationMutationPrevention(t *testing.T) {
 	// Set up Ingress capabilities to use networking.k8s.io/v1
