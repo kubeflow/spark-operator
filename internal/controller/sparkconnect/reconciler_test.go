@@ -75,7 +75,7 @@ var _ = Describe("mutateServerService", func() {
 					Namespace: conn.Namespace,
 				},
 			}
-			err := reconciler.mutateServerService(context.TODO(), conn, svc)
+			err := reconciler.mutateServerService(context.TODO(), conn, svc, nil)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(svc.Spec.Ports).To(HaveLen(4))
 
@@ -100,7 +100,7 @@ var _ = Describe("mutateServerService", func() {
 					Namespace: conn.Namespace,
 				},
 			}
-			err := reconciler.mutateServerService(context.TODO(), conn, svc)
+			err := reconciler.mutateServerService(context.TODO(), conn, svc, nil)
 			Expect(err).NotTo(HaveOccurred())
 
 			expectedPorts := map[string]int32{
@@ -117,12 +117,13 @@ var _ = Describe("mutateServerService", func() {
 		})
 
 		It("routes stable service ports to the configured Spark ports", func() {
-			conn.Spec.SparkConf = map[string]string{
-				sparkConnectBindingPortKey: "16002",
-				common.SparkUIPortKey:      "14040",
-			}
+			pod := &corev1.Pod{Spec: corev1.PodSpec{Containers: []corev1.Container{{
+				Name:    common.SparkDriverContainerName,
+				Command: []string{"bash", "-c", sparkConnectServerEntrypointScript, sparkConnectServerProcessName},
+				Args:    []string{"--conf", sparkConnectBindingPortKey + "=16002", "--conf", common.SparkUIPortKey + "=14040"},
+			}}}}
 			svc := &corev1.Service{ObjectMeta: metav1.ObjectMeta{Namespace: conn.Namespace}}
-			Expect(reconciler.mutateServerService(context.TODO(), conn, svc)).To(Succeed())
+			Expect(reconciler.mutateServerService(context.TODO(), conn, svc, pod)).To(Succeed())
 			ports := make(map[string]corev1.ServicePort, len(svc.Spec.Ports))
 			for _, port := range svc.Spec.Ports {
 				ports[port.Name] = port
@@ -139,7 +140,7 @@ var _ = Describe("mutateServerService", func() {
 					Namespace: conn.Namespace,
 				},
 			}
-			err := reconciler.mutateServerService(context.TODO(), conn, svc)
+			err := reconciler.mutateServerService(context.TODO(), conn, svc, nil)
 			Expect(err).NotTo(HaveOccurred())
 
 			labels := GetServerSelectorLabels(conn)
@@ -166,12 +167,35 @@ var _ = Describe("mutateServerService", func() {
 					},
 				},
 			}
-			err := reconciler.mutateServerService(context.TODO(), conn, svc)
+			err := reconciler.mutateServerService(context.TODO(), conn, svc, nil)
 			Expect(err).NotTo(HaveOccurred())
 
 			// Ports should remain unchanged for existing services.
 			Expect(svc.Spec.Ports).To(HaveLen(1))
 			Expect(svc.Spec.Ports[0].Name).To(Equal("spark-connect-server"))
+		})
+
+		It("follows the running pod's ports when it is replaced", func() {
+			conn.Spec.SparkConf = map[string]string{sparkConnectBindingPortKey: "16002", common.SparkUIPortKey: "14040"}
+			pod := &corev1.Pod{Spec: corev1.PodSpec{Containers: []corev1.Container{{
+				Name:    common.SparkDriverContainerName,
+				Command: []string{"bash", "-c", sparkConnectServerEntrypointScript, sparkConnectServerProcessName},
+				Args:    []string{"--master", "k8s://https://127.0.0.1:443"},
+			}}}}
+			svc := &corev1.Service{ObjectMeta: metav1.ObjectMeta{Namespace: conn.Namespace}}
+			Expect(reconciler.mutateServerService(context.TODO(), conn, svc, pod)).To(Succeed())
+			svc.CreationTimestamp = metav1.Now()
+			Expect(reconciler.mutateServerService(context.TODO(), conn, svc, pod)).To(Succeed())
+			Expect(svc.Spec.Ports[3].TargetPort).To(Equal(intstr.FromInt(sparkConnectServerPort)))
+			Expect(svc.Spec.Ports[2].TargetPort).To(Equal(intstr.FromInt32(common.DefaultSparkWebUIPort)))
+
+			pod.Spec.Containers[0].Args = append(pod.Spec.Containers[0].Args,
+				"--conf", sparkConnectBindingPortKey+"=16002", "--conf", common.SparkUIPortKey+"=14040")
+			Expect(reconciler.mutateServerService(context.TODO(), conn, svc, pod)).To(Succeed())
+			Expect(svc.Spec.Ports[3].Port).To(Equal(int32(sparkConnectServerPort)))
+			Expect(svc.Spec.Ports[3].TargetPort).To(Equal(intstr.FromInt(16002)))
+			Expect(svc.Spec.Ports[2].Port).To(Equal(common.DefaultSparkWebUIPort))
+			Expect(svc.Spec.Ports[2].TargetPort).To(Equal(intstr.FromInt(14040)))
 		})
 	})
 })
