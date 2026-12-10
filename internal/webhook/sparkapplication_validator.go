@@ -160,7 +160,7 @@ func (v *SparkApplicationValidator) validateSpec(ctx context.Context, app *v1bet
 		ingressURLFormats[item.IngressURLFormat] = true
 	}
 
-	if err := validateSparkConf(app.Spec.SparkConf, app.Spec.HadoopConf, app.Namespace); err != nil {
+	if err := validateSparkConf(app.Spec.SparkConf, app.Spec.HadoopConf, app.Namespace, false); err != nil {
 		return err
 	}
 
