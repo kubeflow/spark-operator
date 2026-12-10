@@ -18,6 +18,7 @@ package scheduledsparkapplication
 
 import (
 	"context"
+	stderrors "errors"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -348,12 +349,16 @@ var _ = Describe("ScheduledSparkApplication stored in client mode before the upg
 })
 
 var _ = Describe("ScheduledSparkApplication history cleanup", func() {
-	It("keeps pruning when a run is removed between listing and deletion", func(ctx SpecContext) {
+	DescribeTable("keeps pruning when a run is removed between listing and deletion", func(ctx SpecContext, removed string) {
 		schedule := &v1beta2.ScheduledSparkApplication{
 			ObjectMeta: metav1.ObjectMeta{Name: "job", Namespace: "default"},
 			Spec: v1beta2.ScheduledSparkApplicationSpec{
 				SuccessfulRunHistoryLimit: ptr.To[int32](0),
 				FailedRunHistoryLimit:     ptr.To[int32](0),
+			},
+			Status: v1beta2.ScheduledSparkApplicationStatus{
+				PastSuccessfulRunNames: []string{"completed"},
+				PastFailedRunNames:     []string{"failed"},
 			},
 		}
 		completed := &v1beta2.SparkApplication{
@@ -369,20 +374,54 @@ var _ = Describe("ScheduledSparkApplication history cleanup", func() {
 		failed := completed.DeepCopy()
 		failed.Name = "failed"
 		failed.Status.AppState.State = v1beta2.ApplicationStateFailed
+		removedRun := completed
+		if removed == failed.Name {
+			removedRun = failed
+		}
 		kubeClient := fake.NewClientBuilder().WithScheme(k8sClient.Scheme()).WithObjects(completed, failed).
 			WithInterceptorFuncs(interceptor.Funcs{
-				Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
-					if err := c.Delete(ctx, obj, opts...); err != nil {
+				List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+					if err := c.List(ctx, list, opts...); err != nil {
 						return err
 					}
-					return errors.NewNotFound(v1beta2.SchemeGroupVersion.WithResource("sparkapplications").GroupResource(), obj.GetName())
+					// The controller gets the old list, but its subsequent Delete sees NotFound.
+					return c.Delete(ctx, removedRun)
 				},
 			}).Build()
 		r := &Reconciler{client: kubeClient}
 
 		Expect(r.checkAndUpdatePastRuns(ctx, schedule)).To(Succeed())
-		apps, err := r.listSparkApplications(schedule)
-		Expect(err).NotTo(HaveOccurred())
-		Expect(apps).To(BeEmpty())
+		for _, run := range []*v1beta2.SparkApplication{completed, failed} {
+			err := kubeClient.Get(ctx, client.ObjectKeyFromObject(run), &v1beta2.SparkApplication{})
+			Expect(errors.IsNotFound(err)).To(BeTrue())
+		}
+		Expect(schedule.Status.PastSuccessfulRunNames).To(BeEmpty())
+		Expect(schedule.Status.PastFailedRunNames).To(BeEmpty())
+	},
+		Entry("completed run", "completed"),
+		Entry("failed run", "failed"),
+	)
+
+	It("returns other errors from deleting a past run", func(ctx SpecContext) {
+		schedule := &v1beta2.ScheduledSparkApplication{
+			ObjectMeta: metav1.ObjectMeta{Name: "job", Namespace: "default"},
+			Spec:       v1beta2.ScheduledSparkApplicationSpec{SuccessfulRunHistoryLimit: ptr.To[int32](0)},
+		}
+		run := &v1beta2.SparkApplication{
+			ObjectMeta: metav1.ObjectMeta{
+				Name: "completed", Namespace: schedule.Namespace,
+				Labels: map[string]string{common.LabelScheduledSparkAppName: schedule.Name},
+			},
+			Status: v1beta2.SparkApplicationStatus{
+				AppState: v1beta2.ApplicationState{State: v1beta2.ApplicationStateCompleted},
+			},
+		}
+		deleteErr := errors.NewInternalError(stderrors.New("past run deletion failed"))
+		kubeClient := fake.NewClientBuilder().WithScheme(k8sClient.Scheme()).WithObjects(run).
+			WithInterceptorFuncs(interceptor.Funcs{
+				Delete: func(context.Context, client.WithWatch, client.Object, ...client.DeleteOption) error { return deleteErr },
+			}).Build()
+		r := &Reconciler{client: kubeClient}
+		Expect(r.checkAndUpdatePastRuns(ctx, schedule)).To(MatchError(deleteErr))
 	})
 })
