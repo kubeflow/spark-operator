@@ -48,7 +48,7 @@ var deniedSparkConfKeys = map[string]string{
 	common.SparkKubernetesExecutorContainerImage: "use the image field on the CRD instead",
 }
 
-func validateSparkConf(sparkConf, hadoopConf map[string]string, namespace string) error {
+func validateSparkConf(sparkConf, hadoopConf map[string]string, namespace string, allowPrefixedHadoopKeys bool) error {
 	for key, value := range sparkConf {
 		if msg, denied := deniedSparkConfKeys[key]; denied {
 			return &SparkConfKeyDeniedError{Key: key, Message: msg}
@@ -60,5 +60,5 @@ func validateSparkConf(sparkConf, hadoopConf map[string]string, namespace string
 			}
 		}
 	}
-	return util.ValidateS3ACredentialReferences(sparkConf, hadoopConf)
+	return util.ValidateS3ACredentialReferences(sparkConf, hadoopConf, allowPrefixedHadoopKeys)
 }

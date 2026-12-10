@@ -463,6 +463,20 @@ func TestSparkApplicationValidatorSparkConf_BenignKeysPass(t *testing.T) {
 	}
 }
 
+func TestSparkApplicationValidatorHadoopCredentialKeys(t *testing.T) {
+	validator := newTestValidator(t, false)
+	app := newSparkApplication()
+	app.Spec.HadoopConf = map[string]string{"spark.hadoop.fs.s3a.secret.key": "$DUMMY_SECRET"}
+	if _, err := validator.ValidateCreate(t.Context(), app); err != nil {
+		t.Fatalf("expected an already prefixed HadoopConf key to retain its behavior, got %v", err)
+	}
+
+	app.Spec.HadoopConf = map[string]string{"fs.s3a.secret.key": "$DUMMY_SECRET\n"}
+	if _, err := validator.ValidateCreate(t.Context(), app); err == nil || !strings.Contains(err.Error(), "uses shell variable syntax") {
+		t.Fatalf("expected rejection of the reference under the effective key, got %v", err)
+	}
+}
+
 func TestSparkApplicationValidatorValidateCreate_ConfigMapNames(t *testing.T) {
 	validator := newTestValidator(t, false)
 
