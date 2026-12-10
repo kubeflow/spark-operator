@@ -35,6 +35,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"github.com/kubeflow/spark-operator/v2/api/v1beta2"
+	"github.com/kubeflow/spark-operator/v2/pkg/common"
 )
 
 var _ = Describe("ScheduledSparkApplication Controller", func() {
@@ -343,5 +344,45 @@ var _ = Describe("ScheduledSparkApplication stored in client mode before the upg
 		apps := &v1beta2.SparkApplicationList{}
 		Expect(fakeClient.List(ctx, apps, client.InNamespace(key.Namespace))).To(Succeed())
 		Expect(apps.Items).To(BeEmpty())
+	})
+})
+
+var _ = Describe("ScheduledSparkApplication history cleanup", func() {
+	It("keeps pruning when a run is removed between listing and deletion", func(ctx SpecContext) {
+		schedule := &v1beta2.ScheduledSparkApplication{
+			ObjectMeta: metav1.ObjectMeta{Name: "job", Namespace: "default"},
+			Spec: v1beta2.ScheduledSparkApplicationSpec{
+				SuccessfulRunHistoryLimit: ptr.To[int32](0),
+				FailedRunHistoryLimit:     ptr.To[int32](0),
+			},
+		}
+		completed := &v1beta2.SparkApplication{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      "completed",
+				Namespace: schedule.Namespace,
+				Labels:    map[string]string{common.LabelScheduledSparkAppName: schedule.Name},
+			},
+			Status: v1beta2.SparkApplicationStatus{
+				AppState: v1beta2.ApplicationState{State: v1beta2.ApplicationStateCompleted},
+			},
+		}
+		failed := completed.DeepCopy()
+		failed.Name = "failed"
+		failed.Status.AppState.State = v1beta2.ApplicationStateFailed
+		kubeClient := fake.NewClientBuilder().WithScheme(k8sClient.Scheme()).WithObjects(completed, failed).
+			WithInterceptorFuncs(interceptor.Funcs{
+				Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+					if err := c.Delete(ctx, obj, opts...); err != nil {
+						return err
+					}
+					return errors.NewNotFound(v1beta2.SchemeGroupVersion.WithResource("sparkapplications").GroupResource(), obj.GetName())
+				},
+			}).Build()
+		r := &Reconciler{client: kubeClient}
+
+		Expect(r.checkAndUpdatePastRuns(ctx, schedule)).To(Succeed())
+		apps, err := r.listSparkApplications(schedule)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(apps).To(BeEmpty())
 	})
 })

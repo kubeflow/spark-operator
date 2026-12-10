@@ -388,7 +388,7 @@ func (r *Reconciler) checkAndUpdatePastRuns(ctx context.Context, scheduledApp *v
 		scheduledApp.Status.PastSuccessfulRunNames = append(scheduledApp.Status.PastSuccessfulRunNames, app.Name)
 	}
 	for _, app := range toDelete {
-		if err := r.client.Delete(ctx, app, client.GracePeriodSeconds(0)); err != nil {
+		if err := client.IgnoreNotFound(r.client.Delete(ctx, app, client.GracePeriodSeconds(0))); err != nil {
 			return err
 		}
 	}
@@ -403,7 +403,7 @@ func (r *Reconciler) checkAndUpdatePastRuns(ctx context.Context, scheduledApp *v
 		scheduledApp.Status.PastFailedRunNames = append(scheduledApp.Status.PastFailedRunNames, app.Name)
 	}
 	for _, app := range toDelete {
-		if err := r.client.Delete(ctx, app, client.GracePeriodSeconds(0)); err != nil {
+		if err := client.IgnoreNotFound(r.client.Delete(ctx, app, client.GracePeriodSeconds(0))); err != nil {
 			return err
 		}
 	}
