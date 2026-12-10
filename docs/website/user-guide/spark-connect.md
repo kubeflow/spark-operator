@@ -158,6 +158,10 @@ container starts:
   `$(VAR_NAME)`. Escaped references are never expanded, whether or not the
   variable exists.
 
+S3A credential settings such as `fs.s3a.secret.key` reject bare shell references
+(`$VAR` or `${VAR}`). Use Hadoop's `${env.VAR}` syntax to resolve a variable
+where Hadoop reads the configuration, or use an S3A credentials provider.
+
 The server container defines `POD_IP` and `SPARK_NO_DAEMONIZE`, along with any
 variables set in `.spec.server.template`. Escape a value that must reach Spark
 with one of these references intact:

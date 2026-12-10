@@ -97,6 +97,10 @@ func runSparkSubmit(args []string) error {
 // When skipPodTemplates is true, pod template file options are skipped
 // as the submission strategy handles pod templates separately.
 func buildSparkSubmitArgs(app *v1beta2.SparkApplication, skipPodTemplates bool) ([]string, error) {
+	if err := util.ValidateS3ACredentialReferences(app.Spec.SparkConf, app.Spec.HadoopConf); err != nil {
+		return nil, err
+	}
+
 	optionFuncs := []sparkSubmitOptionFunc{
 		masterOption,
 		deployModeOption,
