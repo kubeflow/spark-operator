@@ -23,15 +23,24 @@ import (
 
 func TestValidateS3ACredentialReferences(t *testing.T) {
 	for _, tt := range []struct {
-		name     string
-		conf     string
-		key      string
-		value    string
-		rejected bool
+		name                string
+		conf                string
+		key                 string
+		value               string
+		allowPrefixedHadoop bool
+		rejected            bool
 	}{
 		{name: "SparkConf access key", conf: "sparkConf", key: "spark.hadoop.fs.s3a.access.key", value: "$ACCESS_KEY", rejected: true},
 		{name: "HadoopConf bucket with dots", conf: "hadoopConf", key: "fs.s3a.bucket.data.lake.secret.key", value: "${DUMMY_SECRET}", rejected: true},
-		{name: "Prefixed HadoopConf key", conf: "hadoopConf", key: "spark.hadoop.fs.s3a.session.token", value: "$TEMP_TOKEN", rejected: true},
+		{
+			name: "Prefixed SparkConnect HadoopConf key", conf: "hadoopConf",
+			key: "spark.hadoop.fs.s3a.session.token", value: "$TEMP_TOKEN", allowPrefixedHadoop: true, rejected: true,
+		},
+		{
+			name: "SparkApplication already adds a prefix", conf: "hadoopConf",
+			key: "spark.hadoop.fs.s3a.session.token", value: "$TEMP_TOKEN",
+		},
+		{name: "Block scalar", conf: "hadoopConf", key: "fs.s3a.secret.key", value: "$DUMMY_SECRET\n", rejected: true},
 		{name: "Native Hadoop substitution", conf: "hadoopConf", key: "fs.s3a.secret.key", value: "${env.DUMMY_SECRET}"},
 		{name: "Kubernetes substitution", conf: "hadoopConf", key: "fs.s3a.secret.key", value: "$(DUMMY_SECRET)"},
 		{name: "Literal value containing dollar", conf: "hadoopConf", key: "fs.s3a.secret.key", value: "dummy$value"},
@@ -44,7 +53,7 @@ func TestValidateS3ACredentialReferences(t *testing.T) {
 			} else {
 				hadoopConf = map[string]string{tt.key: tt.value}
 			}
-			err := ValidateS3ACredentialReferences(sparkConf, hadoopConf)
+			err := ValidateS3ACredentialReferences(sparkConf, hadoopConf, tt.allowPrefixedHadoop)
 			if !tt.rejected {
 				if err != nil {
 					t.Fatalf("unexpected validation error: %v", err)
@@ -54,7 +63,7 @@ func TestValidateS3ACredentialReferences(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), tt.conf) || !strings.Contains(err.Error(), tt.key) {
 				t.Fatalf("expected an error identifying %s key %q, got %v", tt.conf, tt.key, err)
 			}
-			if strings.Contains(err.Error(), tt.value) {
+			if strings.Contains(err.Error(), strings.TrimSpace(tt.value)) {
 				t.Fatalf("error contains the credential value: %v", err)
 			}
 		})

@@ -27,20 +27,26 @@ import (
 var shellVariableReference = regexp.MustCompile(`^\$(\{[A-Za-z_][A-Za-z0-9_]*\}|[A-Za-z_][A-Za-z0-9_]*)$`)
 
 // ValidateS3ACredentialReferences rejects shell variable references that would reach Hadoop as literal credentials.
-func ValidateS3ACredentialReferences(sparkConf, hadoopConf map[string]string) error {
+// allowPrefixedHadoopKeys matches whether the caller accepts spark.hadoop. prefixes in hadoopConf.
+func ValidateS3ACredentialReferences(sparkConf, hadoopConf map[string]string, allowPrefixedHadoopKeys bool) error {
 	for _, conf := range []struct {
-		name   string
-		values map[string]string
+		name          string
+		values        map[string]string
+		requirePrefix bool
+		allowPrefix   bool
 	}{
-		{name: "sparkConf", values: sparkConf},
-		{name: "hadoopConf", values: hadoopConf},
+		{name: "sparkConf", values: sparkConf, requirePrefix: true, allowPrefix: true},
+		{name: "hadoopConf", values: hadoopConf, allowPrefix: allowPrefixedHadoopKeys},
 	} {
 		for key, value := range conf.values {
 			hadoopKey, prefixed := strings.CutPrefix(key, common.SparkHadoopPropertiesPrefix)
-			if conf.name == "sparkConf" && !prefixed {
+			if conf.requirePrefix && !prefixed {
 				continue
 			}
-			if isS3ACredentialKey(hadoopKey) && shellVariableReference.MatchString(value) {
+			if !conf.allowPrefix {
+				hadoopKey = key
+			}
+			if isS3ACredentialKey(hadoopKey) && shellVariableReference.MatchString(strings.TrimSpace(value)) {
 				return fmt.Errorf(
 					"%s key %q uses shell variable syntax; use a Hadoop environment reference (${env.VAR}) or an S3A credentials provider",
 					conf.name,
