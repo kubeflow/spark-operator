@@ -635,6 +635,16 @@ spark.sparkContext.addPyFile(dep_file_path)
 
 Note that Python binding for PySpark is available in Apache Spark 2.4.
 
+## Using an Ingress controller without nginx rewrites
+
+For a Spark UI or driver Ingress under a subpath, the operator adds an nginx
+rewrite rule by default. Set the
+`sparkoperator.k8s.io/disable-ingress-nginx-rewrite: "true"` annotation in
+`spec.sparkUIOptions.ingressAnnotations`, a driver ingress entry's
+`ingressAnnotations`, or the chart's default `controller.uiIngress.annotations`
+to use the configured path as a prefix. Configure any required prefix stripping
+in your Ingress controller.
+
 ## Monitoring
 
 The operator supports using the Spark metric system to expose metrics to a variety of sinks. Particularly, it is able to automatically configure the metric system to expose metrics to [Prometheus](https://prometheus.io/). Specifically, the field `.spec.monitoring` specifies how application monitoring is handled and particularly how metrics are to be reported. The metric system is configured through the configuration file `metrics.properties`, which gets its content from the field `.spec.monitoring.metricsProperties`. The content of [metrics.properties](https://github.com/kubeflow/spark-operator/blob/master/spark-docker/conf/metrics.properties) will be used by default if `.spec.monitoring.metricsProperties` is not specified. `.spec.monitoring.metricsPropertiesFile` overwrite the value `spark.metrics.conf` in spark.properties, and will not use content from `.spec.monitoring.metricsProperties`. You can choose to enable or disable reporting driver and executor metrics using the fields `.spec.monitoring.exposeDriverMetrics` and `.spec.monitoring.exposeExecutorMetrics`, respectively.

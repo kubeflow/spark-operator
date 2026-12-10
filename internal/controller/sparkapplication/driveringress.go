@@ -19,6 +19,7 @@ package sparkapplication
 import (
 	"context"
 	"fmt"
+	"maps"
 	"net/url"
 	"regexp"
 
@@ -62,6 +63,29 @@ var (
 	ingressAppNamespaceURLRegex = regexp.MustCompile(`{{\s*[$]appNamespace\s*}}`)
 	ingressAppIdURLRegex        = regexp.MustCompile(`{{\s*[$]appId\s*}}`)
 )
+
+const (
+	disableNginxRewriteAnnotation = common.LabelAnnotationPrefix + "disable-ingress-nginx-rewrite"
+	nginxRewriteTargetAnnotation  = "nginx.ingress.kubernetes.io/rewrite-target"
+)
+
+func ingressPathAndAnnotations(path string, annotations map[string]string) (string, networkingv1.PathType, map[string]string) {
+	result := maps.Clone(annotations)
+	if annotations[disableNginxRewriteAnnotation] == "true" {
+		if path == "" {
+			path = "/"
+		}
+		return path, networkingv1.PathTypePrefix, result
+	}
+	if path != "" && path != "/" {
+		if result == nil {
+			result = make(map[string]string)
+		}
+		result[nginxRewriteTargetAnnotation] = "/$2"
+		path += "(/|$)(.*)"
+	}
+	return path, networkingv1.PathTypeImplementationSpecific, result
+}
 
 func getDriverIngressURL(ingressURLFormat string, app *v1beta2.SparkApplication) (*url.URL, error) {
 	if app == nil {
@@ -111,22 +135,8 @@ func (r *Reconciler) createDriverIngress(ctx context.Context, app *v1beta2.Spark
 func (r *Reconciler) createDriverIngressV1(ctx context.Context, app *v1beta2.SparkApplication, service SparkService, ingressName string, ingressURL *url.URL, ingressClassName string, ingressTLS []networkingv1.IngressTLS, ingressAnnotations map[string]string) (*SparkIngress, error) {
 	logger := log.FromContext(ctx)
 
-	// Copy the annotations into a new map so that the rewrite-target mutation below
-	// never modifies the caller's source map (either the user's SparkApplication
-	// spec or the operator-wide default options).
-	ingressResourceAnnotations := make(map[string]string, len(ingressAnnotations))
-	for key, value := range ingressAnnotations {
-		ingressResourceAnnotations[key] = value
-	}
+	ingressURLPath, pathType, ingressResourceAnnotations := ingressPathAndAnnotations(ingressURL.Path, ingressAnnotations)
 	ingressTLSHosts := ingressTLS
-
-	ingressURLPath := ingressURL.Path
-	// If we're serving on a subpath, we need to ensure we create capture groups
-	if ingressURLPath != "" && ingressURLPath != "/" {
-		ingressURLPath = ingressURLPath + "(/|$)(.*)"
-	}
-
-	implementationSpecific := networkingv1.PathTypeImplementationSpecific
 
 	ingress := &networkingv1.Ingress{
 		ObjectMeta: metav1.ObjectMeta{
@@ -150,7 +160,7 @@ func (r *Reconciler) createDriverIngressV1(ctx context.Context, app *v1beta2.Spa
 								},
 							},
 							Path:     ingressURLPath,
-							PathType: &implementationSpecific,
+							PathType: &pathType,
 						}},
 					},
 				},
@@ -162,13 +172,6 @@ func (r *Reconciler) createDriverIngressV1(ctx context.Context, app *v1beta2.Spa
 		ingress.Annotations = ingressResourceAnnotations
 	}
 
-	// If we're serving on a subpath, we need to ensure we use the capture groups
-	if ingressURL.Path != "" && ingressURL.Path != "/" {
-		if ingress.Annotations == nil {
-			ingress.Annotations = make(map[string]string)
-		}
-		ingress.Annotations["nginx.ingress.kubernetes.io/rewrite-target"] = "/$2"
-	}
 	if len(ingressTLSHosts) != 0 {
 		ingress.Spec.TLS = ingressTLSHosts
 	}
@@ -215,22 +218,8 @@ func (r *Reconciler) createDriverIngressV1(ctx context.Context, app *v1beta2.Spa
 func (r *Reconciler) createDriverIngressLegacy(ctx context.Context, app *v1beta2.SparkApplication, service SparkService, ingressName string, ingressURL *url.URL, ingressTLS []networkingv1.IngressTLS, ingressAnnotations map[string]string) (*SparkIngress, error) {
 	logger := log.FromContext(ctx)
 
-	// Copy the annotations into a new map so that the rewrite-target mutation below
-	// never modifies the caller's source map (either the user's SparkApplication
-	// spec or the operator-wide default options).
-	ingressResourceAnnotations := make(map[string]string, len(ingressAnnotations))
-	for key, value := range ingressAnnotations {
-		ingressResourceAnnotations[key] = value
-	}
-	// var ingressTLSHosts networkingv1.IngressTLS[]
-	// That we convert later for extensionsv1beta1, but return as is in SparkIngress.
+	ingressURLPath, _, ingressResourceAnnotations := ingressPathAndAnnotations(ingressURL.Path, ingressAnnotations)
 	ingressTLSHosts := ingressTLS
-
-	ingressURLPath := ingressURL.Path
-	// If we're serving on a subpath, we need to ensure we create capture groups.
-	if ingressURLPath != "" && ingressURLPath != "/" {
-		ingressURLPath = ingressURLPath + "(/|$)(.*)"
-	}
 
 	ingress := &extensionsv1beta1.Ingress{
 		ObjectMeta: metav1.ObjectMeta{
@@ -264,13 +253,6 @@ func (r *Reconciler) createDriverIngressLegacy(ctx context.Context, app *v1beta2
 		ingress.Annotations = ingressResourceAnnotations
 	}
 
-	// If we're serving on a subpath, we need to ensure we use the capture groups
-	if ingressURL.Path != "" && ingressURL.Path != "/" {
-		if ingress.Annotations == nil {
-			ingress.Annotations = make(map[string]string)
-		}
-		ingress.Annotations["nginx.ingress.kubernetes.io/rewrite-target"] = "/$2"
-	}
 	if len(ingressTLSHosts) != 0 {
 		ingress.Spec.TLS = convertIngressTLSHostsToLegacy(ingressTLSHosts)
 	}
