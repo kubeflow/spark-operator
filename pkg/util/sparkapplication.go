@@ -228,6 +228,23 @@ func GetResourceLabels(app *v1beta2.SparkApplication) map[string]string {
 	return labels
 }
 
+// InheritedSparkApplicationPodLabels selects application labels to propagate to both Spark pod roles.
+func InheritedSparkApplicationPodLabels(app *v1beta2.SparkApplication) map[string]string {
+	exclusions := map[string]struct{}{}
+	for key := range strings.SplitSeq(app.Annotations[common.AnnotationPodLabelExclusions], ",") {
+		exclusions[strings.TrimSpace(key)] = struct{}{}
+	}
+
+	labels := make(map[string]string, len(app.Labels))
+	for key, value := range app.Labels {
+		_, excluded := exclusions[key]
+		if !excluded && !strings.HasPrefix(key, common.KueueLabelPrefix) {
+			labels[key] = value
+		}
+	}
+	return labels
+}
+
 func GetWebUIServiceLabels(app *v1beta2.SparkApplication) map[string]string {
 	labels := map[string]string{}
 	if app.Spec.SparkUIOptions != nil && app.Spec.SparkUIOptions.ServiceLabels != nil {

@@ -351,6 +351,9 @@ const (
 	// LabelSparkAppName is the name of the label for the SparkApplication object name.
 	LabelSparkAppName = LabelAnnotationPrefix + "app-name"
 
+	// AnnotationPodLabelExclusions lists SparkApplication label keys to keep off its Pods.
+	AnnotationPodLabelExclusions = LabelAnnotationPrefix + "pod-label-exclusions"
+
 	// LabelSparkConnectName is the name of the label for the SparkConnect object name.
 	LabelSparkConnectName = LabelAnnotationPrefix + "connect-name"
 
