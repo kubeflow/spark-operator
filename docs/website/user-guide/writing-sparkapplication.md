@@ -96,6 +96,8 @@ arguments without shell expansion. S3A credential settings such as
 `fs.s3a.secret.key` reject shell references (`$VAR` or `${VAR}`). Use Hadoop's
 `${env.VAR}` syntax with the variable set in the process that reads the Hadoop
 configuration, or use an S3A credentials provider.
+Update bare S3A credential references in existing SparkApplication and
+ScheduledSparkApplication specs before the next submission.
 
 The following is an example showing the use of individual Hadoop configuration properties:
 

@@ -127,6 +127,20 @@ func TestScheduledSparkApplicationValidatorSparkConf_UpdateRejected(t *testing.T
 	}
 }
 
+func TestScheduledSparkApplicationValidatorRejectsS3ACredentialReferences(t *testing.T) {
+	validator := NewScheduledSparkApplicationValidator()
+	oldApp := newScheduledSparkApplication()
+	newApp := oldApp.DeepCopy()
+	newApp.Spec.Template.HadoopConf = map[string]string{"fs.s3a.secret.key": "$DUMMY_SECRET"}
+	_, createErr := validator.ValidateCreate(t.Context(), newApp)
+	_, updateErr := validator.ValidateUpdate(t.Context(), oldApp, newApp)
+	for name, err := range map[string]error{"create": createErr, "update": updateErr} {
+		if err == nil || !strings.Contains(err.Error(), "fs.s3a.secret.key") {
+			t.Errorf("%s should reject the S3A credential reference: %v", name, err)
+		}
+	}
+}
+
 func TestScheduledSparkApplicationValidatorValidateName(t *testing.T) {
 	validator := NewScheduledSparkApplicationValidator()
 

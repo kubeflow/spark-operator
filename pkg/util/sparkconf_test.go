@@ -32,6 +32,8 @@ func TestValidateS3ACredentialReferences(t *testing.T) {
 	}{
 		{name: "SparkConf access key", conf: "sparkConf", key: "spark.hadoop.fs.s3a.access.key", value: "$ACCESS_KEY", rejected: true},
 		{name: "HadoopConf bucket with dots", conf: "hadoopConf", key: "fs.s3a.bucket.data.lake.secret.key", value: "${DUMMY_SECRET}", rejected: true},
+		{name: "HadoopConf bucket access key", conf: "hadoopConf", key: "fs.s3a.bucket.example.access.key", value: "$ACCESS_KEY", rejected: true},
+		{name: "HadoopConf empty bucket name", conf: "hadoopConf", key: "fs.s3a.bucket..secret.key", value: "$DUMMY_SECRET"},
 		{
 			name: "Prefixed SparkConnect HadoopConf key", conf: "hadoopConf",
 			key: "spark.hadoop.fs.s3a.session.token", value: "$TEMP_TOKEN", allowPrefixedHadoop: true, rejected: true,
