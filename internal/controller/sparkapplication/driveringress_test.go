@@ -547,6 +547,73 @@ func TestDriverIngressAnnotationPrecedence(t *testing.T) {
 	}
 }
 
+func TestCreateDriverIngressWithoutNginxRewrite(t *testing.T) {
+	scheme := runtime.NewScheme()
+	require.NoError(t, networkingv1.AddToScheme(scheme))
+	require.NoError(t, extensionsv1beta1.AddToScheme(scheme))
+	ingressURL := &url.URL{Scheme: "https", Host: "spark.example.com", Path: "/spark/my-job"}
+	app := &v1beta2.SparkApplication{ObjectMeta: metav1.ObjectMeta{Name: "my-job", Namespace: "default"}}
+	service := SparkService{serviceName: "my-job-ui", servicePort: 4040}
+	annotations := map[string]string{
+		disableNginxRewriteAnnotation: "true",
+		"example.com/middleware":      "strip-spark-prefix",
+	}
+
+	t.Run("networking v1", func(t *testing.T) {
+		kubeClient := fake.NewClientBuilder().WithScheme(scheme).Build()
+		reconciler := Reconciler{client: kubeClient}
+		result, err := reconciler.createDriverIngressV1(
+			t.Context(), app, service, "my-job-ing", ingressURL, "traefik", nil, annotations,
+		)
+		require.NoError(t, err)
+
+		ingress := &networkingv1.Ingress{}
+		require.NoError(t, kubeClient.Get(t.Context(), client.ObjectKey{
+			Namespace: app.Namespace,
+			Name:      result.ingressName,
+		}, ingress))
+		path := ingress.Spec.Rules[0].HTTP.Paths[0]
+		assert.Equal(t, ingressURL.Path, path.Path)
+		assert.Equal(t, ptr.To(networkingv1.PathTypePrefix), path.PathType)
+		assert.Equal(t, annotations, ingress.Annotations)
+	})
+
+	t.Run("legacy", func(t *testing.T) {
+		kubeClient := fake.NewClientBuilder().WithScheme(scheme).Build()
+		reconciler := Reconciler{client: kubeClient}
+		result, err := reconciler.createDriverIngressLegacy(
+			t.Context(), app, service, "my-job-ing", ingressURL, nil, annotations,
+		)
+		require.NoError(t, err)
+
+		ingress := &extensionsv1beta1.Ingress{}
+		require.NoError(t, kubeClient.Get(t.Context(), client.ObjectKey{
+			Namespace: app.Namespace,
+			Name:      result.ingressName,
+		}, ingress))
+		path := ingress.Spec.Rules[0].HTTP.Paths[0]
+		assert.Equal(t, ingressURL.Path, path.Path)
+		assert.Equal(t, ptr.To(extensionsv1beta1.PathTypePrefix), path.PathType)
+		assert.Equal(t, annotations, ingress.Annotations)
+	})
+}
+
+func TestIngressPathAndAnnotations(t *testing.T) {
+	t.Run("default nginx rewrite", func(t *testing.T) {
+		path, pathType, annotations, err := ingressPathAndAnnotations("/spark/my-job", nil)
+		require.NoError(t, err)
+		assert.Equal(t, "/spark/my-job(/|$)(.*)", path)
+		assert.Equal(t, networkingv1.PathTypeImplementationSpecific, pathType)
+		assert.Equal(t, "/$2", annotations[nginxRewriteTargetAnnotation])
+	})
+	t.Run("missing Spark application ID", func(t *testing.T) {
+		url, err := getDriverIngressURL("https://spark.example.com/spark/{{$appId}}/ui", &v1beta2.SparkApplication{})
+		require.NoError(t, err)
+		_, _, _, err = ingressPathAndAnnotations(url.Path, map[string]string{disableNginxRewriteAnnotation: "true"})
+		require.ErrorContains(t, err, `Ingress path "/spark//ui" is invalid for a Prefix rule`)
+	})
+}
+
 // TestDriverIngressAnnotationMutationPrevention tests that modifying annotations doesn't corrupt source
 func TestDriverIngressAnnotationMutationPrevention(t *testing.T) {
 	// Set up Ingress capabilities to use networking.k8s.io/v1

@@ -514,7 +514,7 @@ var _ = Describe("SparkApplication Controller", func() {
 			Expect(app.Status.AppState.State).To(Equal(v1beta2.ApplicationStateSubmitted))
 		})
 
-		It("Should fail a SparkApplication when driver pod not found outside the grace period", func() {
+		It("Should fail a SparkApplication with UI ingress when the driver pod is missing outside the grace period", func() {
 			By("Reconciling the created test SparkApplication")
 			recorder := events.NewFakeRecorder(3)
 			reconciler := sparkapplication.NewReconciler(
@@ -524,7 +524,13 @@ var _ = Describe("SparkApplication Controller", func() {
 				recorder,
 				nil,
 				&sparkapplication.SparkSubmitter{},
-				sparkapplication.Options{Namespaces: []string{appNamespace}, DriverPodCreationGracePeriod: 0 * time.Second},
+				sparkapplication.Options{
+					Namespaces:                   []string{appNamespace},
+					DriverPodCreationGracePeriod: 0,
+					EnableUIService:              true,
+					IngressURLFormat:             "https://spark.example.com/spark/{{$appId}}/ui",
+					IngressAnnotations:           map[string]string{"sparkoperator.k8s.io/disable-ingress-nginx-rewrite": "true"},
+				},
 			)
 			result, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 			Expect(err).NotTo(HaveOccurred())
@@ -533,6 +539,8 @@ var _ = Describe("SparkApplication Controller", func() {
 			app := &v1beta2.SparkApplication{}
 			Expect(k8sClient.Get(ctx, key, app)).To(Succeed())
 			Expect(app.Status.AppState.State).To(Equal(v1beta2.ApplicationStateFailing))
+			Expect(app.Status.DriverInfo.WebUIServiceName).To(BeEmpty())
+			Expect(app.Status.DriverInfo.WebUIIngressName).To(BeEmpty())
 			Expect(recorder.Events).To(Receive(Equal("Warning SparkDriverNotFound Driver pod non-existent-driver not found after grace period 0s, marking application as Failing")))
 		})
 	})

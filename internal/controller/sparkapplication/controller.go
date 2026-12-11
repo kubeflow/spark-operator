@@ -392,6 +392,9 @@ func (r *Reconciler) reconcileSubmittedSparkApplication(ctx context.Context, req
 			if err := r.updateSparkApplicationState(ctx, app); err != nil {
 				return err
 			}
+			if app.Status.AppState.State == v1beta2.ApplicationStateFailing {
+				return r.updateSparkApplicationStatus(ctx, old, app)
+			}
 
 			// Converge the driver PDB to spec on every Submitted-state pass.
 			// Bubbles up so controller-runtime backoff retries transient
