@@ -16,7 +16,7 @@ limitations under the License.
 
 {{- if .Values.prometheus.podMonitor.create -}}
 {{- if not .Values.prometheus.metrics.enable }}
-{{- fail "`metrics.enable` must be set to true when `podMonitor.create` is true." }}
+{{- fail "`prometheus.metrics.enable` must be set to true when `prometheus.podMonitor.create` is true." }}
 {{- end }}
 {{- if not (.Capabilities.APIVersions.Has "monitoring.coreos.com/v1/PodMonitor") }}
 {{- fail "The cluster does not support the required API version `monitoring.coreos.com/v1` for `PodMonitor`." }}
