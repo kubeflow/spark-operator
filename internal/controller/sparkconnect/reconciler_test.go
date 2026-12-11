@@ -196,6 +196,12 @@ var _ = Describe("mutateServerService", func() {
 			Expect(svc.Spec.Ports[3].TargetPort).To(Equal(intstr.FromInt(16002)))
 			Expect(svc.Spec.Ports[2].Port).To(Equal(common.DefaultSparkWebUIPort))
 			Expect(svc.Spec.Ports[2].TargetPort).To(Equal(intstr.FromInt(14040)))
+
+			// A replacement pod without port arguments may load its ports from Spark defaults.
+			pod.Spec.Containers[0].Args = []string{"--master", "k8s://https://127.0.0.1:443"}
+			Expect(reconciler.mutateServerService(context.TODO(), conn, svc, pod)).To(Succeed())
+			Expect(svc.Spec.Ports[3].TargetPort).To(Equal(intstr.FromInt(16002)))
+			Expect(svc.Spec.Ports[2].TargetPort).To(Equal(intstr.FromInt(14040)))
 		})
 	})
 })
