@@ -281,20 +281,12 @@ var _ = Describe("Example SparkApplication", func() {
 			By("Creating ConfigMaps and Secrets")
 			for _, obj := range others {
 				Expect(k8sClient.Create(ctx, obj)).To(Succeed())
+				DeferCleanup(k8sClient.Delete, ctx, obj)
 			}
 
 			By("Creating SparkApplication")
 			Expect(k8sClient.Create(ctx, app)).To(Succeed())
-		})
-
-		AfterEach(func() {
-			By("Deleting SparkApplication")
-			Expect(k8sClient.Delete(ctx, app)).To(Succeed())
-
-			By("Deleting ConfigMaps and Secrets")
-			for _, obj := range others {
-				Expect(k8sClient.Delete(ctx, obj)).To(Succeed())
-			}
+			DeferCleanup(k8sClient.Delete, ctx, app)
 		})
 
 		It("should apply the pod templates to the driver and executor pods", func() {
