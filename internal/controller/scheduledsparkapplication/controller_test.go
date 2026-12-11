@@ -35,6 +35,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"github.com/kubeflow/spark-operator/v2/api/v1beta2"
+	"github.com/kubeflow/spark-operator/v2/pkg/common"
 )
 
 var _ = Describe("ScheduledSparkApplication Controller", func() {
@@ -258,6 +259,32 @@ var _ = Describe("ScheduledSparkApplication Controller", func() {
 			Expect(err).NotTo(HaveOccurred())
 			Expect(statusUpdates).To(Equal(1))
 		})
+	})
+})
+
+var _ = Describe("ScheduledSparkApplication run labels", func() {
+	It("keeps a generated run associated with its schedule", func() {
+		schedule := &v1beta2.ScheduledSparkApplication{ObjectMeta: metav1.ObjectMeta{
+			Name:      "scheduled-job",
+			Namespace: "default",
+			Labels: map[string]string{
+				common.LabelScheduledSparkAppName: "other-schedule",
+				"example.com/team":                "analytics",
+			},
+		}}
+		kubeClient := fake.NewClientBuilder().WithScheme(k8sClient.Scheme()).Build()
+		r := &Reconciler{client: kubeClient}
+
+		run, err := r.createSparkApplication(schedule, time.Now())
+		Expect(err).NotTo(HaveOccurred())
+		Expect(run.Labels).To(HaveKeyWithValue(common.LabelScheduledSparkAppName, schedule.Name))
+		Expect(run.Labels).To(HaveKeyWithValue("example.com/team", "analytics"))
+		Expect(schedule.Labels).To(HaveKeyWithValue(common.LabelScheduledSparkAppName, "other-schedule"))
+
+		runs, err := r.listSparkApplications(schedule)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(runs).To(HaveLen(1))
+		Expect(runs[0].Name).To(Equal(run.Name))
 	})
 })
 
