@@ -37,6 +37,45 @@ import (
 	"github.com/kubeflow/spark-operator/v2/pkg/util"
 )
 
+func TestSparkApplicationPodLabelExclusions(t *testing.T) {
+	const excluded = "example.com/queue"
+	const inherited = "example.com/team"
+	const kueueLabel = common.KueueLabelPrefix + "queue-name"
+	app := &v1beta2.SparkApplication{
+		ObjectMeta: metav1.ObjectMeta{
+			Annotations: map[string]string{common.AnnotationPodLabelExclusions: "example.com/other, " + excluded},
+			Labels:      map[string]string{excluded: "parent", inherited: "data", kueueLabel: "managed"},
+		},
+		Spec: v1beta2.SparkApplicationSpec{
+			SparkVersion: "4.2.1",
+			Driver: v1beta2.DriverSpec{SparkPodSpec: v1beta2.SparkPodSpec{
+				Labels: map[string]string{excluded: "explicit"},
+			}},
+		},
+	}
+
+	driverArgs, err := driverConfOption(app)
+	if err != nil {
+		t.Fatal(err)
+	}
+	executorArgs, err := executorConfOption(app)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	driverPrefix := "spark.kubernetes.driver.label."
+	executorPrefix := "spark.kubernetes.executor.label."
+	assert.NotContains(t, driverArgs, driverPrefix+excluded+"=parent")
+	assert.Contains(t, driverArgs, driverPrefix+excluded+"=explicit")
+	assert.Contains(t, driverArgs, driverPrefix+inherited+"=data")
+	assert.NotContains(t, driverArgs, driverPrefix+kueueLabel+"=managed")
+
+	assert.NotContains(t, executorArgs, executorPrefix+excluded+"=parent")
+	assert.Contains(t, executorArgs, executorPrefix+inherited+"=data")
+	assert.NotContains(t, executorArgs, executorPrefix+kueueLabel+"=managed")
+	assert.Equal(t, "parent", app.Labels[excluded])
+}
+
 func TestExecutorConfOption(t *testing.T) {
 	tests := []struct {
 		name     string
