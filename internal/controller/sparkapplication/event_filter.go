@@ -1,11 +1,11 @@
 /*
-Copyright 2024 The kubeflow authors.
+Copyright 2024 The Kubeflow Authors.
 
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
 You may obtain a copy of the License at
 
-    https://www.apache.org/licenses/LICENSE-2.0
+    http://www.apache.org/licenses/LICENSE-2.0
 
 Unless required by applicable law or agreed to in writing, software
 distributed under the License is distributed on an "AS IS" BASIS,
@@ -30,6 +30,7 @@ import (
 
 	"github.com/go-logr/logr"
 	"github.com/kubeflow/spark-operator/v2/api/v1beta2"
+	"github.com/kubeflow/spark-operator/v2/pkg/common"
 	"github.com/kubeflow/spark-operator/v2/pkg/features"
 	"github.com/kubeflow/spark-operator/v2/pkg/util"
 )
@@ -173,6 +174,10 @@ func (f *EventFilter) Update(e event.UpdateEvent) bool {
 		return false
 	}
 
+	if newApp.Spec.ManagedBy != nil && *newApp.Spec.ManagedBy != common.SparkOperatorManagerName {
+		return false
+	}
+
 	// On a no-op resync (same ResourceVersion), only re-admit the event when the
 	// application still needs action: it is expired (needs deletion) or should
 	// retry. Expiry uses the effective TTL so that an app expired via the
@@ -208,6 +213,7 @@ func (f *EventFilter) Update(e event.UpdateEvent) bool {
 				nil,
 				corev1.EventTypeNormal,
 				"SparkApplicationWebhookFieldsUpdated",
+				"Update",
 				"SparkApplication %s webhook-patched fields updated, new pods will use updated values",
 				newApp.Name,
 			)
@@ -224,6 +230,7 @@ func (f *EventFilter) Update(e event.UpdateEvent) bool {
 				nil,
 				corev1.EventTypeWarning,
 				"SparkApplicationSpecUpdateFailed",
+				"Update",
 				"Failed to update spec for SparkApplication %s: %v",
 				newApp.Name,
 				err,

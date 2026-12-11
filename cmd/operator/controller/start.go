@@ -1,11 +1,11 @@
 /*
-Copyright 2024 The Kubeflow authors.
+Copyright 2024 The Kubeflow Authors.
 
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
 You may obtain a copy of the License at
 
-    https://www.apache.org/licenses/LICENSE-2.0
+    http://www.apache.org/licenses/LICENSE-2.0
 
 Unless required by applicable law or agreed to in writing, software
 distributed under the License is distributed on an "AS IS" BASIS,
@@ -373,19 +373,24 @@ func start() {
 
 	// Create the client rest config. Use kubeConfig if given, otherwise assume in-cluster.
 	cfg, err := ctrl.GetConfig()
-	cfg.WarningHandler = rest.NoWarnings{}
 	if err != nil {
 		logger.Error(err, "failed to get kube config")
 		os.Exit(1)
 	}
 
+	cfg.WarningHandler = rest.NoWarnings{}
 	cfg.QPS = kubeAPIQPS
 	cfg.Burst = kubeAPIBurst
 
 	// Create the manager.
-	tlsOptions, err := operatortls.SetupTLS(tlsMinVersion, tlsCipherSuites)
+	tlsOptions, err := operatortls.SetupTLS("metric", tlsMinVersion, tlsCipherSuites)
 	if err != nil {
 		logger.Error(err, "Failed to set up TLS")
+		os.Exit(1)
+	}
+	extraMetricsHandlers, err := metrics.ExtraHandlers(metricsEndpoint)
+	if err != nil {
+		logger.Error(err, "Failed to set up metrics endpoint")
 		os.Exit(1)
 	}
 	mgr, err := ctrl.NewManager(cfg, ctrl.Options{
@@ -405,6 +410,7 @@ func start() {
 			BindAddress:   metricsBindAddress,
 			SecureServing: secureMetrics,
 			TLSOpts:       tlsOptions,
+			ExtraHandlers: extraMetricsHandlers,
 		},
 		WebhookServer: ctrlwebhook.NewServer(ctrlwebhook.Options{
 			TLSOpts: tlsOptions,

@@ -1,11 +1,11 @@
 {{- /*
-Copyright 2025 The Kubeflow authors.
+Copyright 2025 The Kubeflow Authors.
 
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
 You may obtain a copy of the License at
 
-    https://www.apache.org/licenses/LICENSE-2.0
+    http://www.apache.org/licenses/LICENSE-2.0
 
 Unless required by applicable law or agreed to in writing, software
 distributed under the License is distributed on an "AS IS" BASIS,
@@ -23,7 +23,7 @@ apiVersion: cert-manager.io/v1
 kind: Certificate
 metadata:
   name: {{ include "spark-operator.certManager.certificate.name" . }}
-  namespace: {{ .Release.Namespace }}
+  namespace: {{ include "spark-operator.namespace" . }}
   labels:
     {{- include "spark-operator.labels" . | nindent 4 }}
 spec:
@@ -36,10 +36,9 @@ spec:
     {{- else }}
     {{- toYaml .Values.certManager.issuerRef | nindent 4 }}
     {{- end }}
-  commonName: {{ include "spark-operator.webhook.serviceName" . }}.{{ .Release.Namespace }}.svc
   dnsNames:
-  - {{ include "spark-operator.webhook.serviceName" . }}.{{ .Release.Namespace }}.svc
-  - {{ include "spark-operator.webhook.serviceName" . }}.{{ .Release.Namespace }}.svc.cluster.local
+  - {{ include "spark-operator.webhook.serviceName" . }}.{{ include "spark-operator.namespace" . }}.svc
+  - {{ include "spark-operator.webhook.serviceName" . }}.{{ include "spark-operator.namespace" . }}.svc.cluster.local
   subject:
     organizationalUnits:
      - spark-operator

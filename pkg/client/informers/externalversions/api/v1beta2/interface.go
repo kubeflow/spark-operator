@@ -1,11 +1,11 @@
 /*
-Copyright 2025 The Kubeflow authors.
+Copyright The Kubeflow Authors.
 
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
 You may obtain a copy of the License at
 
-    https://www.apache.org/licenses/LICENSE-2.0
+    http://www.apache.org/licenses/LICENSE-2.0
 
 Unless required by applicable law or agreed to in writing, software
 distributed under the License is distributed on an "AS IS" BASIS,
@@ -24,9 +24,9 @@ import (
 // Interface provides access to all the informers in this group version.
 type Interface interface {
 	// ScheduledSparkApplications returns a ScheduledSparkApplicationInformer.
-	ScheduledSparkApplications() ScheduledSparkApplicationInformer
+	ScheduledSparkApplications() TypedScheduledSparkApplicationInformer
 	// SparkApplications returns a SparkApplicationInformer.
-	SparkApplications() SparkApplicationInformer
+	SparkApplications() TypedSparkApplicationInformer
 }
 
 type version struct {
@@ -40,12 +40,12 @@ func New(f internalinterfaces.SharedInformerFactory, namespace string, tweakList
 	return &version{factory: f, namespace: namespace, tweakListOptions: tweakListOptions}
 }
 
-// ScheduledSparkApplications returns a ScheduledSparkApplicationInformer.
-func (v *version) ScheduledSparkApplications() ScheduledSparkApplicationInformer {
+// ScheduledSparkApplications returns a TypedScheduledSparkApplicationInformer.
+func (v *version) ScheduledSparkApplications() TypedScheduledSparkApplicationInformer {
 	return &scheduledSparkApplicationInformer{factory: v.factory, namespace: v.namespace, tweakListOptions: v.tweakListOptions}
 }
 
-// SparkApplications returns a SparkApplicationInformer.
-func (v *version) SparkApplications() SparkApplicationInformer {
+// SparkApplications returns a TypedSparkApplicationInformer.
+func (v *version) SparkApplications() TypedSparkApplicationInformer {
 	return &sparkApplicationInformer{factory: v.factory, namespace: v.namespace, tweakListOptions: v.tweakListOptions}
 }

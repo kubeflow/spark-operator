@@ -1,11 +1,11 @@
 /*
-Copyright 2024 The Kubeflow authors.
+Copyright 2024 The Kubeflow Authors.
 
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
 You may obtain a copy of the License at
 
-    https://www.apache.org/licenses/LICENSE-2.0
+    http://www.apache.org/licenses/LICENSE-2.0
 
 Unless required by applicable law or agreed to in writing, software
 distributed under the License is distributed on an "AS IS" BASIS,
@@ -27,6 +27,7 @@ import (
 	_ "time/tzdata"
 
 	"github.com/robfig/cron/v3"
+	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
@@ -143,7 +144,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 			logger.Error(err, "Failed to load timezone location", "name", scheduledApp.Name, "namespace", scheduledApp.Namespace, "timezone", timezone)
 			scheduledApp.Status.ScheduleState = v1beta2.ScheduleStateFailedValidation
 			scheduledApp.Status.Reason = fmt.Sprintf("Invalid timezone: %v", err)
-			if updateErr := r.updateScheduledSparkApplicationStatus(ctx, scheduledApp); updateErr != nil {
+			if updateErr := r.updateScheduledSparkApplicationStatus(ctx, oldScheduledApp, scheduledApp); updateErr != nil {
 				return ctrl.Result{Requeue: true}, updateErr
 			}
 			return ctrl.Result{}, nil
@@ -161,31 +162,44 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		logger.Error(parseErr, "Failed to parse schedule of ScheduledSparkApplication", "name", scheduledApp.Name, "namespace", scheduledApp.Namespace, "schedule", scheduledApp.Spec.Schedule)
 		scheduledApp.Status.ScheduleState = v1beta2.ScheduleStateFailedValidation
 		scheduledApp.Status.Reason = parseErr.Error()
-		if updateErr := r.updateScheduledSparkApplicationStatus(ctx, scheduledApp); updateErr != nil {
+		if updateErr := r.updateScheduledSparkApplicationStatus(ctx, oldScheduledApp, scheduledApp); updateErr != nil {
+			return ctrl.Result{Requeue: true}, updateErr
+		}
+		return ctrl.Result{}, nil
+	}
+
+	// A ScheduledSparkApplication stored before client mode was removed can still have it in its template.
+	// Creating a run from it would be rejected by the API server on every attempt, so stop here instead.
+	if mode := scheduledApp.Spec.Template.Mode; mode == v1beta2.DeployModeClient || mode == v1beta2.DeployModeInClusterClient {
+		logger.Info("ScheduledSparkApplication uses a deploy mode that is no longer supported", "name", scheduledApp.Name, "namespace", scheduledApp.Namespace, "mode", mode)
+		scheduledApp.Status.ScheduleState = v1beta2.ScheduleStateFailedValidation
+		scheduledApp.Status.Reason = fmt.Sprintf("%q mode is no longer supported; use cluster mode or SparkConnect instead", mode)
+		if updateErr := r.updateScheduledSparkApplicationStatus(ctx, oldScheduledApp, scheduledApp); updateErr != nil {
 			return ctrl.Result{Requeue: true}, updateErr
 		}
 		return ctrl.Result{}, nil
 	}
 
 	switch scheduledApp.Status.ScheduleState {
-	case v1beta2.ScheduleStateNew:
+	case v1beta2.ScheduleStateNew, v1beta2.ScheduleStateFailedValidation:
 		now := r.clock.Now()
 		oldNextRunTime := scheduledApp.Status.NextRun.Time
 		nextRunTime := schedule.Next(now)
-		if oldNextRunTime.IsZero() || nextRunTime.Before(oldNextRunTime) {
+		if oldNextRunTime.IsZero() || nextRunTime.Before(oldNextRunTime) || scheduledApp.Status.ScheduleState == v1beta2.ScheduleStateFailedValidation {
 			scheduledApp.Status.NextRun = metav1.NewTime(nextRunTime)
 		}
 		scheduledApp.Status.ScheduleState = v1beta2.ScheduleStateScheduled
-		if err := r.updateScheduledSparkApplicationStatus(ctx, scheduledApp); err != nil {
+		scheduledApp.Status.Reason = ""
+		if err := r.updateScheduledSparkApplicationStatus(ctx, oldScheduledApp, scheduledApp); err != nil {
 			return ctrl.Result{Requeue: true}, err
 		}
-		return ctrl.Result{RequeueAfter: nextRunTime.Sub(now)}, err
+		return ctrl.Result{RequeueAfter: nextRunTime.Sub(now)}, nil
 	case v1beta2.ScheduleStateScheduled:
 		now := r.clock.Now()
 		nextRunTime := scheduledApp.Status.NextRun
 		if nextRunTime.IsZero() {
 			scheduledApp.Status.NextRun = metav1.NewTime(schedule.Next(now))
-			if err := r.updateScheduledSparkApplicationStatus(ctx, scheduledApp); err != nil {
+			if err := r.updateScheduledSparkApplicationStatus(ctx, oldScheduledApp, scheduledApp); err != nil {
 				return ctrl.Result{Requeue: true}, err
 			}
 			return ctrl.Result{RequeueAfter: schedule.Next(now).Sub(now)}, nil
@@ -216,12 +230,10 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		if err = r.checkAndUpdatePastRuns(ctx, scheduledApp); err != nil {
 			return ctrl.Result{Requeue: true}, err
 		}
-		if err := r.updateScheduledSparkApplicationStatus(ctx, scheduledApp); err != nil {
+		if err := r.updateScheduledSparkApplicationStatus(ctx, oldScheduledApp, scheduledApp); err != nil {
 			return ctrl.Result{Requeue: true}, err
 		}
 		return ctrl.Result{RequeueAfter: schedule.Next(now).Sub(now)}, nil
-	case v1beta2.ScheduleStateFailedValidation:
-		return ctrl.Result{}, nil
 	}
 
 	return ctrl.Result{}, nil
@@ -399,7 +411,10 @@ func (r *Reconciler) checkAndUpdatePastRuns(ctx context.Context, scheduledApp *v
 	return nil
 }
 
-func (r *Reconciler) updateScheduledSparkApplicationStatus(ctx context.Context, scheduledApp *v1beta2.ScheduledSparkApplication) error {
+func (r *Reconciler) updateScheduledSparkApplicationStatus(ctx context.Context, old, scheduledApp *v1beta2.ScheduledSparkApplication) error {
+	if equality.Semantic.DeepEqual(old.Status, scheduledApp.Status) {
+		return nil
+	}
 	// logger.Info("Updating SchedulingSparkApplication", "name", scheduledApp.Name, "namespace", scheduledApp.Namespace, "status", scheduledApp.Status)
 	if err := r.client.Status().Update(ctx, scheduledApp); err != nil {
 		return fmt.Errorf("failed to update ScheduledSparkApplication status: %v", err)
@@ -431,6 +446,8 @@ func sortSparkApplicationsInPlace(apps []*v1beta2.SparkApplication) {
 
 // bookkeepPastRuns bookkeeps the past runs of the given SparkApplication slice.
 func bookkeepPastRuns(apps []*v1beta2.SparkApplication, limit int) ([]*v1beta2.SparkApplication, []*v1beta2.SparkApplication) {
+	// A negative limit would make apps[:limit] panic; treat it as 0.
+	limit = max(limit, 0)
 	if len(apps) <= limit {
 		return apps, nil
 	}

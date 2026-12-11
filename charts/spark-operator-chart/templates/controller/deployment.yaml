@@ -1,23 +1,25 @@
-{{/*
-Copyright 2024 The Kubeflow authors.
+{{- /*
+Copyright 2024 The Kubeflow Authors.
 
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
 You may obtain a copy of the License at
 
-    https://www.apache.org/licenses/LICENSE-2.0
+    http://www.apache.org/licenses/LICENSE-2.0
 
 Unless required by applicable law or agreed to in writing, software
 distributed under the License is distributed on an "AS IS" BASIS,
 WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 See the License for the specific language governing permissions and
 limitations under the License.
-*/}}
+*/ -}}
 
+{{- include "spark-operator.spark.validateNamespaceConfig" . -}}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: {{ include "spark-operator.controller.deploymentName" . }}
+  namespace: {{ include "spark-operator.namespace" . }}
   labels:
     {{- include "spark-operator.controller.labels" . | nindent 4 }}
   {{- with .Values.controller.deploymentAnnotations }}
@@ -71,8 +73,9 @@ spec:
         - --namespaces={{ . | join "," }}
         {{- end }}
         {{- end }}
-        {{- with .Values.spark.jobNamespaceSelector }}
-        - --namespace-selector={{ . }}
+        {{- $nsSelector := include "spark-operator.spark.namespaceSelectorFlag" . | trim }}
+        {{- if $nsSelector }}
+        - {{ printf "--namespace-selector=%s" $nsSelector | quote }}
         {{- end }}
         - --controller-threads={{ .Values.controller.workers }}
         - --enable-ui-service={{ .Values.controller.uiService.enable }}
@@ -111,7 +114,7 @@ spec:
         {{ if .Values.controller.leaderElection.enable }}
         - --leader-election=true
         - --leader-election-lock-name={{ include "spark-operator.controller.leaderElectionName" . }}
-        - --leader-election-lock-namespace={{ .Release.Namespace }}
+        - --leader-election-lock-namespace={{ include "spark-operator.namespace" . }}
         - --leader-election-lease-duration={{ .Values.controller.leaderElection.leaseDuration }}
         - --leader-election-renew-deadline={{ .Values.controller.leaderElection.renewDeadline }}
         - --leader-election-retry-period={{ .Values.controller.leaderElection.retryPeriod }}
@@ -244,6 +247,9 @@ spec:
       {{- end }}
       {{- with .Values.controller.priorityClassName }}
       priorityClassName: {{ . }}
+      {{- end }}
+      {{- with .Values.controller.schedulerName }}
+      schedulerName: {{ . | quote }}
       {{- end }}
       serviceAccountName: {{ include "spark-operator.controller.serviceAccountName" . }}
       automountServiceAccountToken: {{ .Values.controller.serviceAccount.automountServiceAccountToken }}

@@ -1,11 +1,11 @@
 /*
-Copyright 2024 The Kubeflow authors.
+Copyright 2024 The Kubeflow Authors.
 
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
 You may obtain a copy of the License at
 
-    https://www.apache.org/licenses/LICENSE-2.0
+    http://www.apache.org/licenses/LICENSE-2.0
 
 Unless required by applicable law or agreed to in writing, software
 distributed under the License is distributed on an "AS IS" BASIS,
@@ -27,10 +27,20 @@ import (
 
 // SparkApplicationSpec defines the desired state of SparkApplication
 // It carries every pieces of information a spark-submit command takes and recognizes.
+// +kubebuilder:validation:XValidation:rule="has(oldSelf.managedBy) == has(self.managedBy)",message="managedBy is immutable"
 type SparkApplicationSpec struct {
 	// INSERT ADDITIONAL SPEC FIELDS - desired state of cluster
 	// Important: Run "make generate" to regenerate code after modifying this file
 
+	// ManagedBy indicates the controller managing this SparkApplication.
+	// Set to "sparkoperator.k8s.io/spark-operator" for the built-in operator
+	// (default behavior when field is omitted) or "kueue.x-k8s.io/multikueue"
+	// to delegate reconciliation to MultiKueue. The field is immutable once set.
+	// +kubebuilder:validation:XValidation:rule="self in ['sparkoperator.k8s.io/spark-operator', 'kueue.x-k8s.io/multikueue']",message="managedBy must be 'sparkoperator.k8s.io/spark-operator' or 'kueue.x-k8s.io/multikueue'"
+	// +kubebuilder:validation:XValidation:rule="self == oldSelf", message="managedBy is immutable"
+	// +kubebuilder:validation:MaxLength=253
+	// +optional
+	ManagedBy *string `json:"managedBy,omitempty"`
 	// Suspend indicates whether the SparkApplication should be suspended.
 	// When true, the controller skips submitting the Spark job.
 	// If a SparkApplication is suspended after creation
@@ -44,7 +54,8 @@ type SparkApplicationSpec struct {
 	// SparkVersion is the version of Spark the application uses.
 	SparkVersion string `json:"sparkVersion"`
 	// Mode is the deployment mode of the Spark application.
-	// +kubebuilder:validation:Enum={cluster,client}
+	// Only cluster mode is supported. Client mode has been removed, see https://github.com/kubeflow/spark-operator/issues/3253.
+	// +kubebuilder:validation:Enum={cluster}
 	Mode DeployMode `json:"mode,omitempty"`
 	// ProxyUser specifies the user to impersonate when submitting the application.
 	// It maps to the command-line flag "--proxy-user" in spark-submit.
@@ -232,8 +243,10 @@ type DeployMode string
 
 // Different types of deployments.
 const (
-	DeployModeCluster         DeployMode = "cluster"
-	DeployModeClient          DeployMode = "client"
+	DeployModeCluster DeployMode = "cluster"
+	// Deprecated: client mode will be removed in the next API version, see https://github.com/kubeflow/spark-operator/issues/3253.
+	DeployModeClient DeployMode = "client"
+	// Deprecated: in-cluster-client mode will be removed in the next API version, see https://github.com/kubeflow/spark-operator/issues/3253.
 	DeployModeInClusterClient DeployMode = "in-cluster-client"
 )
 

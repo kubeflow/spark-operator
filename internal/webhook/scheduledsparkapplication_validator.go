@@ -1,11 +1,11 @@
 /*
-Copyright 2024 The Kubeflow authors.
+Copyright 2024 The Kubeflow Authors.
 
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
 You may obtain a copy of the License at
 
-    https://www.apache.org/licenses/LICENSE-2.0
+    http://www.apache.org/licenses/LICENSE-2.0
 
 Unless required by applicable law or agreed to in writing, software
 distributed under the License is distributed on an "AS IS" BASIS,
@@ -55,6 +55,9 @@ func (v *ScheduledSparkApplicationValidator) ValidateCreate(ctx context.Context,
 	if err := v.validateName(app.Name); err != nil {
 		return nil, err
 	}
+	if err := validateDeployMode(&app.Spec.Template, field.NewPath("spec", "template")); err != nil {
+		return nil, err
+	}
 	if err := v.validate(app); err != nil {
 		return nil, err
 	}
@@ -77,6 +80,10 @@ func (v *ScheduledSparkApplicationValidator) ValidateUpdate(ctx context.Context,
 	// Skip validating when spec does not change.
 	if equality.Semantic.DeepEqual(oldApp.Spec, newApp.Spec) {
 		return nil, nil
+	}
+
+	if err := validateDeployMode(&newApp.Spec.Template, field.NewPath("spec", "template")); err != nil {
+		return nil, err
 	}
 
 	if err := v.validate(newApp); err != nil {

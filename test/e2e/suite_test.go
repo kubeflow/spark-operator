@@ -1,11 +1,11 @@
 /*
-Copyright 2024 The Kubeflow authors.
+Copyright 2024 The Kubeflow Authors.
 
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
 You may obtain a copy of the License at
 
-    https://www.apache.org/licenses/LICENSE-2.0
+    http://www.apache.org/licenses/LICENSE-2.0
 
 Unless required by applicable law or agreed to in writing, software
 distributed under the License is distributed on an "AS IS" BASIS,
@@ -68,6 +68,10 @@ const (
 	WaitTimeout  = 5 * time.Minute
 )
 
+var restrictedPodSecurityLabels = map[string]string{
+	"pod-security.kubernetes.io/enforce": "restricted",
+}
+
 var (
 	cfg       *rest.Config
 	testEnv   *envtest.Environment
@@ -119,7 +123,7 @@ var _ = BeforeSuite(func() {
 		// Note that you must have the required binaries setup under the bin directory to perform
 		// the tests directly. When we run make test it will be setup and used automatically.
 		BinaryAssetsDirectory: filepath.Join("..", "..", "bin", "k8s",
-			fmt.Sprintf("1.35.0-%s-%s", runtime.GOOS, runtime.GOARCH)),
+			fmt.Sprintf("1.37.0-%s-%s", runtime.GOOS, runtime.GOARCH)),
 		UseExistingCluster: ptr.To(true),
 	}
 
@@ -171,7 +175,10 @@ var _ = AfterSuite(func() {
 
 func installViaHelm() {
 	By("Creating release namespace")
-	namespace := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ReleaseNamespace}}
+	namespace := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{
+		Name:   ReleaseNamespace,
+		Labels: restrictedPodSecurityLabels,
+	}}
 	Expect(k8sClient.Create(context.TODO(), namespace)).NotTo(HaveOccurred())
 
 	By("Installing the Spark operator helm chart")

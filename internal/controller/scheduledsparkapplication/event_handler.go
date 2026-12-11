@@ -1,11 +1,11 @@
 /*
-Copyright 2024 The Kubeflow authors.
+Copyright 2024 The Kubeflow Authors.
 
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
 You may obtain a copy of the License at
 
-    https://www.apache.org/licenses/LICENSE-2.0
+    http://www.apache.org/licenses/LICENSE-2.0
 
 Unless required by applicable law or agreed to in writing, software
 distributed under the License is distributed on an "AS IS" BASIS,
@@ -48,7 +48,7 @@ func (s *EventHandler) Create(ctx context.Context, event event.CreateEvent, queu
 	}
 
 	logger.V(1).Info("ScheduledSparkApplication created", "name", app.Name, "namespace", app.Namespace)
-	queue.AddRateLimited(ctrl.Request{NamespacedName: types.NamespacedName{Name: app.Name, Namespace: app.Namespace}})
+	queue.Add(ctrl.Request{NamespacedName: types.NamespacedName{Name: app.Name, Namespace: app.Namespace}})
 }
 
 // Update implements handler.EventHandler.
@@ -59,7 +59,7 @@ func (s *EventHandler) Update(ctx context.Context, event event.UpdateEvent, queu
 	}
 
 	logger.V(1).Info("ScheduledSparkApplication updated", "name", oldApp.Name, "namespace", oldApp.Namespace)
-	queue.AddRateLimited(ctrl.Request{NamespacedName: types.NamespacedName{Name: oldApp.Name, Namespace: oldApp.Namespace}})
+	queue.Add(ctrl.Request{NamespacedName: types.NamespacedName{Name: oldApp.Name, Namespace: oldApp.Namespace}})
 }
 
 // Delete implements handler.EventHandler.
@@ -70,7 +70,7 @@ func (s *EventHandler) Delete(ctx context.Context, event event.DeleteEvent, queu
 	}
 
 	logger.V(1).Info("ScheduledSparkApplication deleted", "name", app.Name, "namespace", app.Namespace)
-	queue.AddRateLimited(ctrl.Request{NamespacedName: types.NamespacedName{Name: app.Name, Namespace: app.Namespace}})
+	queue.Add(ctrl.Request{NamespacedName: types.NamespacedName{Name: app.Name, Namespace: app.Namespace}})
 }
 
 // Generic implements handler.EventHandler.
@@ -81,5 +81,5 @@ func (s *EventHandler) Generic(ctx context.Context, event event.GenericEvent, qu
 	}
 
 	logger.V(1).Info("ScheduledSparkApplication generic event", "name", app.Name, "namespace", app.Namespace)
-	queue.AddRateLimited(ctrl.Request{NamespacedName: types.NamespacedName{Name: app.Name, Namespace: app.Namespace}})
+	queue.Add(ctrl.Request{NamespacedName: types.NamespacedName{Name: app.Name, Namespace: app.Namespace}})
 }

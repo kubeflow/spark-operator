@@ -1,18 +1,16 @@
-#
-# Copyright 2024 The Kubeflow authors.
+# Copyright 2024 The Kubeflow Authors.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
-#     https://www.apache.org/licenses/LICENSE-2.0
+#     http://www.apache.org/licenses/LICENSE-2.0
 #
 # Unless required by applicable law or agreed to in writing, software
 # distributed under the License is distributed on an "AS IS" BASIS,
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-#
 
 suite: Test mutating webhook configuration
 
@@ -88,6 +86,113 @@ tests:
       - notExists:
           path: webhooks[*].namespaceSelector
 
+  - it: Should use object jobNamespaceSelector when jobNamespaces is empty
+    set:
+      spark:
+        jobNamespaces: []
+        jobNamespaceSelector:
+          matchLabels:
+            spark: enabled
+    asserts:
+      - lengthEqual:
+          path: webhooks
+          count: 4
+      - equal:
+          path: webhooks[*].namespaceSelector
+          value:
+            matchLabels:
+              spark: enabled
+
+  - it: Should stringify non-string label and expression values
+    set:
+      spark:
+        jobNamespaces: []
+        jobNamespaceSelector:
+          matchLabels:
+            spark: true
+            tier: 2
+          matchExpressions:
+            - key: env
+              operator: In
+              values:
+                - prod
+                - 3
+    asserts:
+      - lengthEqual:
+          path: webhooks
+          count: 4
+      - equal:
+          path: webhooks[*].namespaceSelector
+          value:
+            matchLabels:
+              spark: "true"
+              tier: "2"
+            matchExpressions:
+              - key: env
+                operator: In
+                values:
+                  - prod
+                  - "3"
+
+  - it: Should fail if a matchLabels value is null
+    set:
+      spark:
+        jobNamespaceSelector:
+          matchLabels:
+            spark: null
+    asserts:
+      - failedTemplate:
+          errorMessage: "spark.jobNamespaceSelector.matchLabels.spark must not be null"
+
+  - it: Should register name and label selectors when both are set
+    set:
+      spark:
+        jobNamespaces:
+          - ns1
+        jobNamespaceSelector:
+          matchLabels:
+            spark: enabled
+    asserts:
+      - lengthEqual:
+          path: webhooks
+          count: 8
+      - equal:
+          path: webhooks[0].name
+          value: mutate--v1-pod.sparkoperator.k8s.io
+      - equal:
+          path: webhooks[0].namespaceSelector
+          value:
+            matchExpressions:
+              - key: kubernetes.io/metadata.name
+                operator: In
+                values:
+                  - ns1
+      - equal:
+          path: webhooks[1].name
+          value: mutate--v1-pod.sparkoperator.k8s.io.selector
+      - equal:
+          path: webhooks[1].namespaceSelector
+          value:
+            matchExpressions:
+              - key: kubernetes.io/metadata.name
+                operator: NotIn
+                values:
+                  - ns1
+            matchLabels:
+              spark: enabled
+      - equal:
+          path: webhooks[1].objectSelector
+          value:
+            matchLabels:
+              sparkoperator.k8s.io/launched-by-spark-operator: "true"
+
+  - it: Should fail if jobNamespaceSelector is a string
+    set:
+      spark:
+        jobNamespaceSelector: "spark=enabled"
+    asserts:
+      - failedTemplate:
+          errorMessage: "spark.jobNamespaceSelector no longer accepts a string; use an object with matchLabels/matchExpressions (breaking change in v2.6.0)"
 
   - it: Should should use the specified timeoutSeconds
     set:
@@ -97,3 +202,25 @@ tests:
       - equal:
           path: webhooks[*].timeoutSeconds
           value: 5
+
+  - it: Should point the webhook client config at `namespaceOverride` if set
+    set:
+      namespaceOverride: spark-operator-system
+    asserts:
+      - equal:
+          path: webhooks[0].clientConfig.service.namespace
+          value: spark-operator-system
+
+  - it: Should inject the CA from the Certificate in `namespaceOverride` if set
+    capabilities:
+      apiVersions:
+        - cert-manager.io/v1/Certificate
+        - cert-manager.io/v1/Issuer
+    set:
+      namespaceOverride: spark-operator-system
+      certManager:
+        enable: true
+    asserts:
+      - equal:
+          path: metadata.annotations["cert-manager.io/inject-ca-from"]
+          value: spark-operator-system/spark-operator-certificate

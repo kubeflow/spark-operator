@@ -1,18 +1,16 @@
-#
-# Copyright 2024 The Kubeflow authors.
+# Copyright 2024 The Kubeflow Authors.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
-#     https://www.apache.org/licenses/LICENSE-2.0
+#     http://www.apache.org/licenses/LICENSE-2.0
 #
 # Unless required by applicable law or agreed to in writing, software
 # distributed under the License is distributed on an "AS IS" BASIS,
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-#
 
 suite: Test controller rbac
 
@@ -173,7 +171,9 @@ tests:
       spark:
         jobNamespaces:
           - default
-        jobNamespaceSelector: "spark=enabled"
+        jobNamespaceSelector:
+          matchLabels:
+            spark: enabled
     documentIndex: 0
     asserts:
       - contains:
@@ -236,6 +236,26 @@ tests:
               - pods
             verbs:
               - deletecollection
+
+  - it: Should grant events.k8s.io events in ClusterRole
+    set:
+      spark:
+        jobNamespaces:
+          - ""
+    documentIndex: 0
+    asserts:
+      - contains:
+          path: rules
+          content:
+            apiGroups:
+              - ""
+              - events.k8s.io
+            resources:
+              - events
+            verbs:
+              - create
+              - update
+              - patch
 
   - it: Should grant configmaps only get/list/watch/create/update/patch in ClusterRole
     set:
@@ -362,6 +382,24 @@ tests:
               - ingresses
             verbs:
               - watch
+
+  - it: Should grant networkpolicies create/patch in ClusterRole
+    set:
+      spark:
+        jobNamespaces:
+          - ""
+    documentIndex: 0
+    asserts:
+      - contains:
+          path: rules
+          content:
+            apiGroups:
+              - networking.k8s.io
+            resources:
+              - networkpolicies
+            verbs:
+              - create
+              - patch
 
   - it: Should grant sparkapplications only get/list/watch/create/delete in ClusterRole
     set:
@@ -625,3 +663,51 @@ tests:
               - sparkconnects/finalizers
             verbs:
               - patch
+
+  - it: Should bind the controller service account in `namespaceOverride` if set
+    set:
+      namespaceOverride: spark-operator-system
+    documentIndex: 1
+    asserts:
+      - contains:
+          path: subjects
+          content:
+            kind: ServiceAccount
+            name: spark-operator-controller
+            namespace: spark-operator-system
+          count: 1
+
+  - it: Should create controller role and rolebinding in `namespaceOverride` if set
+    set:
+      namespaceOverride: spark-operator-system
+    documentIndex: 3
+    asserts:
+      - containsDocument:
+          apiVersion: rbac.authorization.k8s.io/v1
+          kind: RoleBinding
+          name: spark-operator-controller
+          namespace: spark-operator-system
+      - contains:
+          path: subjects
+          content:
+            kind: ServiceAccount
+            name: spark-operator-controller
+            namespace: spark-operator-system
+          count: 1
+
+  - it: Should treat `namespaceOverride` as the operator namespace when checking `spark.jobNamespaces`
+    set:
+      namespaceOverride: spark-operator-system
+      spark:
+        jobNamespaces:
+          - spark-operator-system
+          - default
+    asserts:
+      - hasDocuments:
+          count: 6
+      - notContains:
+          path: subjects
+          content:
+            kind: ServiceAccount
+            name: spark-operator-controller
+            namespace: spark-operator

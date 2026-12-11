@@ -1,3 +1,17 @@
+# Copyright The Kubeflow Authors.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
 # coding: utf-8
 
 """
@@ -19,6 +33,7 @@ import json
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictStr
 from typing import Any, ClassVar, Dict, List, Optional
+from kubeflow_spark_api.models.io_k8s_api_core_v1_volume_status import IoK8sApiCoreV1VolumeStatus
 from typing import Optional, Set
 from typing_extensions import Self
 
@@ -30,7 +45,8 @@ class IoK8sApiCoreV1VolumeMountStatus(BaseModel):
     name: StrictStr = Field(description="Name corresponds to the name of the original VolumeMount.")
     read_only: Optional[StrictBool] = Field(default=None, description="ReadOnly corresponds to the original VolumeMount.", alias="readOnly")
     recursive_read_only: Optional[StrictStr] = Field(default=None, description="RecursiveReadOnly must be set to Disabled, Enabled, or unspecified (for non-readonly mounts). An IfPossible value in the original VolumeMount must be translated to Disabled or Enabled, depending on the mount result.", alias="recursiveReadOnly")
-    __properties: ClassVar[List[str]] = ["mountPath", "name", "readOnly", "recursiveReadOnly"]
+    volume_status: Optional[IoK8sApiCoreV1VolumeStatus] = Field(default=None, description="volumeStatus represents volume-type-specific status about the mounted volume.", alias="volumeStatus")
+    __properties: ClassVar[List[str]] = ["mountPath", "name", "readOnly", "recursiveReadOnly", "volumeStatus"]
 
     model_config = ConfigDict(
         populate_by_name=True,
@@ -71,6 +87,9 @@ class IoK8sApiCoreV1VolumeMountStatus(BaseModel):
             exclude=excluded_fields,
             exclude_none=True,
         )
+        # override the default output from pydantic by calling `to_dict()` of volume_status
+        if self.volume_status:
+            _dict['volumeStatus'] = self.volume_status.to_dict()
         return _dict
 
     @classmethod
@@ -86,7 +105,8 @@ class IoK8sApiCoreV1VolumeMountStatus(BaseModel):
             "mountPath": obj.get("mountPath") if obj.get("mountPath") is not None else '',
             "name": obj.get("name") if obj.get("name") is not None else '',
             "readOnly": obj.get("readOnly"),
-            "recursiveReadOnly": obj.get("recursiveReadOnly")
+            "recursiveReadOnly": obj.get("recursiveReadOnly"),
+            "volumeStatus": IoK8sApiCoreV1VolumeStatus.from_dict(obj["volumeStatus"]) if obj.get("volumeStatus") is not None else None
         })
         return _obj
 

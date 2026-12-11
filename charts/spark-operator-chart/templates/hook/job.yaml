@@ -1,11 +1,11 @@
 {{- /*
-Copyright 2025 The Kubeflow authors.
+Copyright 2025 The Kubeflow Authors.
 
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
 You may obtain a copy of the License at
 
-    https://www.apache.org/licenses/LICENSE-2.0
+    http://www.apache.org/licenses/LICENSE-2.0
 
 Unless required by applicable law or agreed to in writing, software
 distributed under the License is distributed on an "AS IS" BASIS,
@@ -19,7 +19,7 @@ apiVersion: batch/v1
 kind: Job
 metadata:
   name: {{ include "spark-operator.hook.job.name" . }}
-  namespace: {{ .Release.Namespace }}
+  namespace: {{ include "spark-operator.namespace" . }}
   labels:
     {{- include "spark-operator.hook.labels" . | nindent 4 }}
   annotations:
@@ -55,13 +55,21 @@ spec:
         resources:
           {{- toYaml . | nindent 10 }}
         {{- end }}
+        {{- /*
+          Backfill hardened defaults for any top-level key the user has not set.
+          Covers `helm upgrade --reuse-values` from releases whose stored values
+          predate hook.securityContext. To relax a field, set it explicitly
+          (e.g. runAsNonRoot: false); removing it with null re-applies the default.
+        */}}
+        {{- $hookSCDefaults := dict "readOnlyRootFilesystem" true "privileged" false "allowPrivilegeEscalation" false "runAsNonRoot" true "capabilities" (dict "drop" (list "ALL")) "seccompProfile" (dict "type" "RuntimeDefault") }}
+        {{- $hookSC := deepCopy (.Values.hook.securityContext | default dict) }}
+        {{- range $k, $v := $hookSCDefaults }}
+        {{- if or (not (hasKey $hookSC $k)) (kindIs "invalid" (get $hookSC $k)) }}
+        {{- $_ := set $hookSC $k $v }}
+        {{- end }}
+        {{- end }}
         securityContext:
-          readOnlyRootFilesystem: true
-          privileged: false
-          allowPrivilegeEscalation: false
-          capabilities:
-            drop:
-            - ALL
+          {{- toYaml $hookSC | nindent 10 }}
       {{- with .Values.image.pullSecrets }}
       imagePullSecrets:
         {{- toYaml . | nindent 8 }}
@@ -79,5 +87,9 @@ spec:
         {{- toYaml . | nindent 8 }}
       {{- end }}
       serviceAccountName: {{ include "spark-operator.hook.serviceAccount.name" . }}
+      {{- with .Values.hook.podSecurityContext }}
+      securityContext:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
       restartPolicy: Never
 {{- end }}
