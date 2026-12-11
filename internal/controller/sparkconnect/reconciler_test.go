@@ -18,27 +18,128 @@ package sparkconnect
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"testing"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	"github.com/stretchr/testify/require"
 
 	corev1 "k8s.io/api/core/v1"
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/client-go/kubernetes/scheme"
+	"k8s.io/client-go/tools/events"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"github.com/kubeflow/spark-operator/v2/api/v1alpha1"
 	"github.com/kubeflow/spark-operator/v2/pkg/common"
 )
+
+func TestSparkConnectReconcileRecordsServerPodFailure(t *testing.T) {
+	t.Setenv(common.EnvKubernetesServiceHost, "127.0.0.1")
+	t.Setenv(common.EnvKubernetesServicePort, "443")
+	s := runtime.NewScheme()
+	require.NoError(t, corev1.AddToScheme(s))
+	require.NoError(t, v1alpha1.AddToScheme(s))
+	conn := &v1alpha1.SparkConnect{
+		ObjectMeta: metav1.ObjectMeta{Name: "example", Namespace: "default", Generation: 2},
+		Spec:       v1alpha1.SparkConnectSpec{Image: ptr.To("spark:example")},
+		Status: v1alpha1.SparkConnectStatus{
+			State:  v1alpha1.SparkConnectStateReady,
+			Server: v1alpha1.SparkConnectServerStatus{PodName: "example-server", PodIP: "10.0.0.10"},
+			Conditions: []metav1.Condition{{
+				Type:   string(v1alpha1.SparkConnectConditionServerPodReady),
+				Status: metav1.ConditionTrue,
+				Reason: string(v1alpha1.SparkConnectConditionReasonServerPodReady),
+			}},
+		},
+	}
+	kubeClient := fake.NewClientBuilder().WithScheme(s).WithObjects(conn).WithStatusSubresource(conn).WithInterceptorFuncs(interceptor.Funcs{
+		Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+			if _, ok := obj.(*corev1.Pod); ok {
+				return apierrors.NewForbidden(schema.GroupResource{Resource: "pods"}, obj.GetName(),
+					errors.New("configured service account was not found"))
+			}
+			return c.Create(ctx, obj, opts...)
+		},
+	}).Build()
+	recorder := events.NewFakeRecorder(5)
+	r := &Reconciler{client: kubeClient, scheme: s, recorder: recorder}
+	_, err := r.Reconcile(t.Context(), reconcile.Request{NamespacedName: client.ObjectKeyFromObject(conn)})
+	require.True(t, apierrors.IsForbidden(err), "expected original Pod API error, got %v", err)
+	select {
+	case event := <-recorder.Events:
+		require.Equal(t, "Warning ServerPodReconcileFailed Could not reconcile server pod example-server (Forbidden); see controller logs", event)
+	default:
+		t.Fatal("expected a warning event for the server pod failure")
+	}
+	updated := &v1alpha1.SparkConnect{}
+	key := client.ObjectKeyFromObject(conn)
+	require.NoError(t, kubeClient.Get(t.Context(), key, updated))
+	require.Equal(t, v1alpha1.SparkConnectStateNotReady, updated.Status.State)
+	require.Empty(t, updated.Status.Server.PodIP)
+	condition := meta.FindStatusCondition(updated.Status.Conditions, string(v1alpha1.SparkConnectConditionServerPodReady))
+	require.NotNil(t, condition)
+	require.Equal(t, metav1.ConditionFalse, condition.Status)
+	require.Equal(t, serverPodReconcileFailed, condition.Reason)
+	require.Equal(t, conn.Generation, condition.ObservedGeneration)
+	require.NotContains(t, condition.Message, "configured service account")
+	version := updated.ResourceVersion
+	_, err = r.Reconcile(t.Context(), reconcile.Request{NamespacedName: key})
+	require.True(t, apierrors.IsForbidden(err), "expected original Pod API error, got %v", err)
+	require.NoError(t, kubeClient.Get(t.Context(), key, updated))
+	require.Equal(t, version, updated.ResourceVersion)
+}
+
+func TestSparkConnectStatusRecordsReadinessTransition(t *testing.T) {
+	s := runtime.NewScheme()
+	require.NoError(t, corev1.AddToScheme(s))
+	require.NoError(t, v1alpha1.AddToScheme(s))
+	old := &v1alpha1.SparkConnect{
+		ObjectMeta: metav1.ObjectMeta{Name: "example", Namespace: "default"},
+	}
+	kubeClient := fake.NewClientBuilder().WithScheme(s).WithObjects(old).WithStatusSubresource(old).Build()
+	recorder := events.NewFakeRecorder(5)
+	r := &Reconciler{client: kubeClient, recorder: recorder}
+	require.NoError(t, kubeClient.Get(t.Context(), client.ObjectKeyFromObject(old), old))
+	next := old.DeepCopy()
+	next.Status.State = v1alpha1.SparkConnectStateReady
+	next.Status.Server.PodName = "example-server"
+
+	require.NoError(t, r.updateSparkConnectStatus(t.Context(), old, next))
+	select {
+	case event := <-recorder.Events:
+		require.Equal(t, "Normal ServerPodReady Server pod example-server is ready", event)
+	default:
+		t.Fatal("expected an event for the transition to ready")
+	}
+	require.NoError(t, r.updateSparkConnectStatus(t.Context(), next, next.DeepCopy()))
+	require.Empty(t, recorder.Events)
+	previous := next.DeepCopy()
+	next.Status.State = v1alpha1.SparkConnectStateNotReady
+	require.NoError(t, r.updateSparkConnectStatus(t.Context(), previous, next))
+	select {
+	case event := <-recorder.Events:
+		require.Equal(t, "Normal ServerPodNotReady Server pod example-server is not ready", event)
+	default:
+		t.Fatal("expected an event for the transition to not ready")
+	}
+}
 
 var _ = Describe("mutateServerService", func() {
 	var (

@@ -18,6 +18,7 @@ package sparkconnect
 
 import (
 	"context"
+	stderrors "errors"
 	"fmt"
 	"maps"
 	"strings"
@@ -51,6 +52,7 @@ import (
 
 const (
 	ExecutorPodTemplateFileName = "executor-pod-template.yaml"
+	serverPodReconcileFailed    = "ServerPodReconcileFailed"
 
 	sparkConnectServerPort = 15002
 
@@ -240,14 +242,22 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (reconcile
 	}
 
 	if err := r.createOrUpdateConfigMap(ctx, conn); err != nil {
+		r.recordResourceFailure(conn, "ConfigMapReconcileFailed", "ConfigMap", GetConfigMapName(conn), err)
 		return reconcile.Result{}, err
 	}
 
-	if err := r.createOrUpdateServerPod(ctx, conn); err != nil {
+	if creating, err := r.createOrUpdateServerPod(ctx, conn); err != nil {
+		r.recordResourceFailure(conn, serverPodReconcileFailed, "server pod", GetServerPodName(conn), err)
+		if creating && !errors.IsAlreadyExists(err) {
+			if statusErr := r.markServerPodCreationFailed(ctx, old, conn); statusErr != nil && !errors.IsConflict(statusErr) {
+				err = stderrors.Join(err, fmt.Errorf("failed to update SparkConnect status: %w", statusErr))
+			}
+		}
 		return reconcile.Result{}, err
 	}
 
 	if err := r.createOrUpdateServerService(ctx, conn); err != nil {
+		r.recordResourceFailure(conn, "ServerServiceReconcileFailed", "server service", GetServerServiceName(conn), err)
 		return reconcile.Result{}, err
 	}
 
@@ -260,6 +270,30 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (reconcile
 	}
 
 	return reconcile.Result{}, nil
+}
+
+func (r *Reconciler) markServerPodCreationFailed(ctx context.Context, old, conn *v1alpha1.SparkConnect) error {
+	conn.Status.State = v1alpha1.SparkConnectStateNotReady
+	conn.Status.Server.PodIP = ""
+	meta.SetStatusCondition(&conn.Status.Conditions, metav1.Condition{
+		Type:               string(v1alpha1.SparkConnectConditionServerPodReady),
+		Status:             metav1.ConditionFalse,
+		Reason:             serverPodReconcileFailed,
+		Message:            "Could not create the server pod. See events and controller logs.",
+		ObservedGeneration: conn.Generation,
+	})
+	if equality.Semantic.DeepEqual(old.Status, conn.Status) {
+		return nil
+	}
+	conn.Status.LastUpdateTime = metav1.Now()
+	return r.client.Status().Update(ctx, conn)
+}
+
+func (r *Reconciler) recordResourceFailure(conn *v1alpha1.SparkConnect, reason, kind, name string, err error) {
+	if r.recorder != nil {
+		r.recorder.Eventf(conn, nil, corev1.EventTypeWarning, reason, "Reconcile",
+			"Could not reconcile %s %s (%s); see controller logs", kind, name, errors.ReasonForError(err))
+	}
 }
 
 // createOrUpdateConfigMap creates or updates the ConfigMap for the SparkConnect resource.
@@ -276,12 +310,12 @@ func (r *Reconciler) createOrUpdateConfigMap(ctx context.Context, conn *v1alpha1
 
 	_, err := controllerutil.CreateOrUpdate(ctx, r.client, cm, func() error {
 		if err := r.mutateConfigMap(ctx, conn, cm); err != nil {
-			return fmt.Errorf("failed to mutate configmap: %v", err)
+			return fmt.Errorf("failed to mutate configmap: %w", err)
 		}
 		return nil
 	})
 	if err != nil {
-		return fmt.Errorf("failed to create or update configmap: %v", err)
+		return fmt.Errorf("failed to create or update configmap: %w", err)
 	}
 
 	return nil
@@ -311,8 +345,8 @@ func (r *Reconciler) mutateConfigMap(_ context.Context, conn *v1alpha1.SparkConn
 	return nil
 }
 
-// createOrUpdateServerPod creates or updates the server pod for the SparkConnect resource.
-func (r *Reconciler) createOrUpdateServerPod(ctx context.Context, conn *v1alpha1.SparkConnect) error {
+// createOrUpdateServerPod reports whether reconciliation attempted to create the pod.
+func (r *Reconciler) createOrUpdateServerPod(ctx context.Context, conn *v1alpha1.SparkConnect) (bool, error) {
 	logger := ctrl.LoggerFrom(ctx)
 	logger.V(1).Info("Create or update server pod")
 
@@ -323,15 +357,17 @@ func (r *Reconciler) createOrUpdateServerPod(ctx context.Context, conn *v1alpha1
 		},
 	}
 
+	creating := false
 	_, err := controllerutil.CreateOrUpdate(ctx, r.client, pod, func() error {
+		creating = pod.ResourceVersion == ""
 		// Mutate server pod.
 		if err := r.mutateServerPod(ctx, conn, pod); err != nil {
-			return fmt.Errorf("failed to build server pod: %v", err)
+			return fmt.Errorf("failed to build server pod: %w", err)
 		}
 		return nil
 	})
 	if err != nil {
-		return fmt.Errorf("failed to create or update server pod: %v", err)
+		return creating, fmt.Errorf("failed to create or update server pod: %w", err)
 	}
 
 	// Update SparkConnect status.
@@ -359,7 +395,7 @@ func (r *Reconciler) createOrUpdateServerPod(ctx context.Context, conn *v1alpha1
 	conn.Status.Server.PodName = pod.Name
 	conn.Status.Server.PodIP = pod.Status.PodIP
 
-	return nil
+	return creating, nil
 }
 
 // mutateServerPod mutates the server pod for SparkConnect.
@@ -558,12 +594,12 @@ func (r *Reconciler) createOrUpdateServerService(ctx context.Context, conn *v1al
 	// Create or update server service.
 	opResult, err := controllerutil.CreateOrUpdate(ctx, r.client, svc, func() error {
 		if err := r.mutateServerService(ctx, conn, svc); err != nil {
-			return fmt.Errorf("failed to mutate server service: %v", err)
+			return fmt.Errorf("failed to mutate server service: %w", err)
 		}
 		return nil
 	})
 	if err != nil {
-		return fmt.Errorf("failed to create or update server service: %v", err)
+		return fmt.Errorf("failed to create or update server service: %w", err)
 	}
 	switch opResult {
 	case controllerutil.OperationResultCreated:
@@ -652,6 +688,14 @@ func (r *Reconciler) updateSparkConnectStatus(ctx context.Context, old *v1alpha1
 	conn.Status.LastUpdateTime = metav1.Now()
 	if err := r.client.Status().Update(ctx, conn); err != nil {
 		return err
+	}
+	if old.Status.State != conn.Status.State && r.recorder != nil {
+		switch conn.Status.State {
+		case v1alpha1.SparkConnectStateReady:
+			r.recorder.Eventf(conn, nil, corev1.EventTypeNormal, "ServerPodReady", "Reconcile", "Server pod %s is ready", conn.Status.Server.PodName)
+		case v1alpha1.SparkConnectStateNotReady:
+			r.recorder.Eventf(conn, nil, corev1.EventTypeNormal, "ServerPodNotReady", "Reconcile", "Server pod %s is not ready", conn.Status.Server.PodName)
+		}
 	}
 	logger.Info("Updated SparkConnect", "state", conn.Status.State, "executors", conn.Status.Executors)
 
