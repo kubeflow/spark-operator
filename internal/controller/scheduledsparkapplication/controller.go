@@ -316,16 +316,19 @@ func (r *Reconciler) shouldStartNextRun(scheduledApp *v1beta2.ScheduledSparkAppl
 		return true, nil
 	}
 
-	sortSparkApplicationsInPlace(apps)
-	// The last run (most recently started) is the first one in the sorted slice.
-	lastRun := apps[0]
 	switch scheduledApp.Spec.ConcurrencyPolicy {
 	case v1beta2.ConcurrencyAllow:
 		return true, nil
 	case v1beta2.ConcurrencyForbid:
-		return r.hasLastRunFinished(lastRun), nil
+		for _, app := range apps {
+			if !r.hasLastRunFinished(app) {
+				return false, nil
+			}
+		}
+		return true, nil
 	case v1beta2.ConcurrencyReplace:
-		if err := r.killLastRunIfNotFinished(lastRun); err != nil {
+		sortSparkApplicationsInPlace(apps)
+		if err := r.killLastRunIfNotFinished(apps[0]); err != nil {
 			return false, err
 		}
 		return true, nil
