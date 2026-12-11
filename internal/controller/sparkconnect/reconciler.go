@@ -652,8 +652,10 @@ func serverPortConfig(pod *corev1.Pod) map[string]string {
 }
 
 func updateServerServiceTargetPorts(svc *corev1.Service, conf map[string]string) {
-	grpcPort := configuredContainerPort(conf, sparkConnectBindingPortKey, sparkConnectServerPort)
-	uiPort := configuredContainerPort(conf, common.SparkUIPortKey, common.DefaultSparkWebUIPort)
+	// Spark may load omitted settings from a configuration file. Keep the existing
+	// target unless the active pod explicitly specifies a valid port.
+	grpcPort := configuredContainerPort(conf, sparkConnectBindingPortKey, 0)
+	uiPort := configuredContainerPort(conf, common.SparkUIPortKey, 0)
 	if strings.EqualFold(conf["spark.ui.enabled"], "false") {
 		uiPort = 0
 	}
