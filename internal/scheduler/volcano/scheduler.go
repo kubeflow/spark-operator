@@ -160,6 +160,10 @@ func (s *Scheduler) syncPodGroup(app *v1beta2.SparkApplication, size int32, minR
 	var pg *v1beta1.PodGroup
 	name := getPodGroupName(app)
 	namespace := app.Namespace
+	var queue string
+	if options := app.Spec.BatchSchedulerOptions; options != nil && options.Queue != nil {
+		queue = *options.Queue
+	}
 
 	if pg, err = s.volcanoClient.SchedulingV1beta1().PodGroups(namespace).Get(context.TODO(), name, metav1.GetOptions{}); err != nil {
 		if !errors.IsNotFound(err) {
@@ -177,6 +181,7 @@ func (s *Scheduler) syncPodGroup(app *v1beta2.SparkApplication, size int32, minR
 			Spec: v1beta1.PodGroupSpec{
 				MinMember:    size,
 				MinResources: &minResource,
+				Queue:        queue,
 			},
 			Status: v1beta1.PodGroupStatus{
 				Phase: v1beta1.PodGroupPending,
@@ -184,10 +189,6 @@ func (s *Scheduler) syncPodGroup(app *v1beta2.SparkApplication, size int32, minR
 		}
 
 		if app.Spec.BatchSchedulerOptions != nil {
-			// Update pod group queue if it's specified in Spark Application
-			if app.Spec.BatchSchedulerOptions.Queue != nil {
-				podGroup.Spec.Queue = *app.Spec.BatchSchedulerOptions.Queue
-			}
 			// Update pod group priorityClassName if it's specified in Spark Application
 			if app.Spec.BatchSchedulerOptions.PriorityClassName != nil {
 				podGroup.Spec.PriorityClassName = *app.Spec.BatchSchedulerOptions.PriorityClassName
@@ -195,8 +196,11 @@ func (s *Scheduler) syncPodGroup(app *v1beta2.SparkApplication, size int32, minR
 		}
 		_, err = s.volcanoClient.SchedulingV1beta1().PodGroups(namespace).Create(context.TODO(), &podGroup, metav1.CreateOptions{})
 	} else {
-		if pg.Spec.MinMember != size {
+		if pg.Spec.MinMember != size || (queue != "" && pg.Spec.Queue != queue) {
 			pg.Spec.MinMember = size
+			if queue != "" {
+				pg.Spec.Queue = queue
+			}
 			_, err = s.volcanoClient.SchedulingV1beta1().PodGroups(namespace).Update(context.TODO(), pg, metav1.UpdateOptions{})
 		}
 	}
