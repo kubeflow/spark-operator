@@ -19,7 +19,20 @@ knowledge_base:
   code_guidelines:
     enabled: true
     filePatterns:
+      - files: ".github/copilot-instructions.md"
+        applyTo: "**"
       - "AGENTS.md"
+      # Reviewer personas from the review-pr skill (.agents/skills/review-pr).
+      - files: ".agents/skills/review-pr/agents/code-reviewer.md"
+        applyTo: "**"
+      - files: ".agents/skills/review-pr/agents/pr-test-analyzer.md"
+        applyTo: "**/*_test.go, test/**"
+      - files: ".agents/skills/review-pr/agents/silent-failure-hunter.md"
+        applyTo: "**"
+      - files: ".agents/skills/review-pr/agents/comment-analyzer.md"
+        applyTo: "**"
+      - files: ".agents/skills/review-pr/agents/type-design-analyzer.md"
+        applyTo: "**"
 
 reviews:
   profile: quiet
