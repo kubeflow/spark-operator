@@ -586,19 +586,48 @@ func ApplyDefaultPodLabelsAndAnnotations(app *v1beta2.SparkApplication, defaultL
 
 	copied := app.DeepCopy()
 
+	// Spark 2.x accepts native Kubernetes metadata settings but cannot load pod templates.
+	if CompareSemanticVersion(copied.Spec.SparkVersion, "3.0.0") < 0 {
+		if copied.Spec.SparkConf == nil {
+			copied.Spec.SparkConf = make(map[string]string)
+		}
+		addDefaults := func(property string, defaults map[string]string) {
+			for key, value := range defaults {
+				conf := fmt.Sprintf(property, key)
+				if _, exists := copied.Spec.SparkConf[conf]; !exists {
+					copied.Spec.SparkConf[conf] = value
+				}
+			}
+		}
+		addDefaults(common.SparkKubernetesDriverLabelTemplate, defaultLabels)
+		addDefaults(common.SparkKubernetesExecutorLabelTemplate, defaultLabels)
+		addDefaults(common.SparkKubernetesDriverAnnotationTemplate, defaultAnnotations)
+		addDefaults(common.SparkKubernetesExecutorAnnotationTemplate, defaultAnnotations)
+		return copied
+	}
+
 	if copied.Spec.Driver.Template == nil {
-		copied.Spec.Driver.Template = &corev1.PodTemplateSpec{}
+		copied.Spec.Driver.Template = defaultPodTemplate(common.SparkDriverContainerName)
 	}
 	applyDefaultsToPodTemplate(copied.Spec.Driver.Template, defaultLabels, defaultAnnotations,
 		copied.Spec.Driver.Labels, copied.Spec.Driver.Annotations)
 
 	if copied.Spec.Executor.Template == nil {
-		copied.Spec.Executor.Template = &corev1.PodTemplateSpec{}
+		copied.Spec.Executor.Template = defaultPodTemplate(common.Spark3DefaultExecutorContainerName)
 	}
 	applyDefaultsToPodTemplate(copied.Spec.Executor.Template, defaultLabels, defaultAnnotations,
 		copied.Spec.Executor.Labels, copied.Spec.Executor.Annotations)
 
 	return copied
+}
+
+// Generated templates need the standard Spark container and the webhook mutations
+// normally requested when the application omits a pod template.
+func defaultPodTemplate(containerName string) *corev1.PodTemplateSpec {
+	return &corev1.PodTemplateSpec{
+		ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{common.LabelMutatedBySparkOperator: "true"}},
+		Spec:       corev1.PodSpec{Containers: []corev1.Container{{Name: containerName}}},
+	}
 }
 
 // applyDefaultsToPodTemplate injects default labels/annotations onto a pod template,

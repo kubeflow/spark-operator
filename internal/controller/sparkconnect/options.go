@@ -30,7 +30,7 @@ import (
 type sparkConnectOptionFunc func(*v1alpha1.SparkConnect) ([]string, error)
 
 // buildStartConnectServerArgs returns the arguments for starting Spark Connect server.
-func buildStartConnectServerArgs(conn *v1alpha1.SparkConnect) ([]string, error) {
+func (r *Reconciler) buildStartConnectServerArgs(conn *v1alpha1.SparkConnect) ([]string, error) {
 	optionFuncs := []sparkConnectOptionFunc{
 		masterOption,
 		namespaceOption,
@@ -41,7 +41,7 @@ func buildStartConnectServerArgs(conn *v1alpha1.SparkConnect) ([]string, error) 
 		driverConfOption,
 		executorConfOption,
 		gpuConfOption,
-		executorPodTemplateOption,
+		r.executorPodTemplateOption,
 		dynamicAllocationOption,
 	}
 
@@ -299,15 +299,12 @@ func gpuConfOption(conn *v1alpha1.SparkConnect) ([]string, error) {
 }
 
 // executorPodTemplateOption returns the executor pod template arguments.
-func executorPodTemplateOption(conn *v1alpha1.SparkConnect) ([]string, error) {
-	if conn.Spec.Executor.Template == nil {
+func (r *Reconciler) executorPodTemplateOption(conn *v1alpha1.SparkConnect) ([]string, error) {
+	if !r.useExecutorPodTemplate(conn) {
 		return []string{}, nil
 	}
 
 	podTemplateFile := fmt.Sprintf("/tmp/spark/%s", ExecutorPodTemplateFileName)
-	if err := util.WriteObjectToFile(conn.Spec.Executor.Template, podTemplateFile); err != nil {
-		return []string{}, err
-	}
 
 	args := []string{
 		"--conf",

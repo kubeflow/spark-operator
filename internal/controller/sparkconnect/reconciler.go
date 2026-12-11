@@ -293,6 +293,10 @@ func (r *Reconciler) createOrUpdateConfigMap(ctx context.Context, conn *v1alpha1
 	return nil
 }
 
+func (r *Reconciler) useExecutorPodTemplate(conn *v1alpha1.SparkConnect) bool {
+	return conn.Spec.Executor.Template != nil || len(r.options.DefaultPodLabels) > 0 || len(r.options.DefaultPodAnnotations) > 0
+}
+
 // mutateConfigMap mutates the configmap for the SparkConnect resource.
 func (r *Reconciler) mutateConfigMap(_ context.Context, conn *v1alpha1.SparkConnect, cm *corev1.ConfigMap) error {
 	if cm.Labels == nil {
@@ -307,8 +311,8 @@ func (r *Reconciler) mutateConfigMap(_ context.Context, conn *v1alpha1.SparkConn
 	}
 
 	execTemplate := conn.Spec.Executor.Template.DeepCopy()
-	if execTemplate == nil {
-		execTemplate = &corev1.PodTemplateSpec{}
+	if execTemplate == nil && r.useExecutorPodTemplate(conn) {
+		execTemplate = &corev1.PodTemplateSpec{Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: common.Spark3DefaultExecutorContainerName}}}}
 	}
 
 	if len(r.options.DefaultPodLabels) > 0 {
@@ -477,7 +481,7 @@ func (r *Reconciler) mutateServerPod(ctx context.Context, conn *v1alpha1.SparkCo
 		// environment; every generated option is passed as its own argument via
 		// "$@", so no user-supplied value is subject to shell interpretation.
 		container.Command = []string{"bash", "-c", sparkConnectServerEntrypointScript, sparkConnectServerProcessName}
-		args, err := buildStartConnectServerArgs(conn)
+		args, err := r.buildStartConnectServerArgs(conn)
 		if err != nil {
 			return fmt.Errorf("failed to build spark connection args: %v", err)
 		}

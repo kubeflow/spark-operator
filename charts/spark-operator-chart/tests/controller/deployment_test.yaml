@@ -406,17 +406,17 @@ tests:
     asserts:
       - notContains:
           path: spec.template.spec.containers[?(@.name=="spark-operator-controller")].args
-          pattern: --default-pod-labels=
+          content: '--default-pod-labels={}'
 
   - it: Should contain `--default-pod-annotations` arg if `controller.defaultPodAnnotations` is set
     set:
       controller:
         defaultPodAnnotations:
-          example.com/managed-by: spark-operator
+          example.com/note: "owner: data"
     asserts:
       - contains:
           path: spec.template.spec.containers[?(@.name=="spark-operator-controller")].args
-          content: --default-pod-annotations={"example.com/managed-by":"spark-operator"}
+          content: '--default-pod-annotations={"example.com/note":"owner: data"}'
 
   - it: Should not contain `--default-pod-annotations` arg if `controller.defaultPodAnnotations` is empty
     set:
@@ -425,7 +425,7 @@ tests:
     asserts:
       - notContains:
           path: spec.template.spec.containers[?(@.name=="spark-operator-controller")].args
-          pattern: --default-pod-annotations=
+          content: '--default-pod-annotations={}'
   
   - it: Should contain `--enable-metrics` arg if `prometheus.metrics.enable` is set to `true`
     set:

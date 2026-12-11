@@ -410,7 +410,7 @@ var _ = Describe("gpuConfOption", func() {
 
 	It("does not create an executor pod template only for a GPU", func() {
 		conn.Spec.Executor.GPU = &v1alpha1.GPUSpec{Name: "nvidia.com/gpu", Quantity: 2}
-		args, err := executorPodTemplateOption(conn)
+		args, err := (&Reconciler{}).executorPodTemplateOption(conn)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(args).To(BeEmpty())
 	})

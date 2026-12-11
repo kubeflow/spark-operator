@@ -677,12 +677,29 @@ var _ = Describe("TimeUntilNextRetryDue", func() {
 var _ = Describe("ApplyDefaultPodLabelsAndAnnotations", func() {
 	newApp := func() *v1beta2.SparkApplication {
 		return &v1beta2.SparkApplication{
+			Spec: v1beta2.SparkApplicationSpec{SparkVersion: "3.0.0"},
 			ObjectMeta: metav1.ObjectMeta{
 				Name:      "test-app",
 				Namespace: "test-namespace",
 			},
 		}
 	}
+
+	It("uses native Kubernetes metadata settings for Spark 2.4", func() {
+		app := newApp()
+		app.Spec.SparkVersion = "2.4.8"
+		app.Spec.SparkConf = map[string]string{"spark.kubernetes.driver.label.team": "custom"}
+		got := util.ApplyDefaultPodLabelsAndAnnotations(app, map[string]string{"team": "platform"}, map[string]string{"note": "owner: data"})
+		Expect(got.Spec.Driver.Template).To(BeNil())
+		Expect(got.Spec.Executor.Template).To(BeNil())
+		Expect(got.Spec.SparkConf).To(Equal(map[string]string{
+			"spark.kubernetes.driver.label.team":        "custom",
+			"spark.kubernetes.executor.label.team":      "platform",
+			"spark.kubernetes.driver.annotation.note":   "owner: data",
+			"spark.kubernetes.executor.annotation.note": "owner: data",
+		}))
+		Expect(app.Spec.SparkConf).To(HaveLen(1))
+	})
 
 	Context("No default labels or annotations", func() {
 		It("Should return the application unchanged", func() {
@@ -705,6 +722,10 @@ var _ = Describe("ApplyDefaultPodLabelsAndAnnotations", func() {
 			Expect(got).NotTo(BeIdenticalTo(app))
 			Expect(got.Spec.Driver.Template).NotTo(BeNil())
 			Expect(got.Spec.Executor.Template).NotTo(BeNil())
+			Expect(got.Spec.Driver.Template.Spec.Containers).To(Equal([]corev1.Container{{Name: common.SparkDriverContainerName}}))
+			Expect(got.Spec.Executor.Template.Spec.Containers).To(Equal([]corev1.Container{{Name: common.Spark3DefaultExecutorContainerName}}))
+			Expect(got.Spec.Driver.Template.Labels).To(HaveKeyWithValue(common.LabelMutatedBySparkOperator, "true"))
+			Expect(got.Spec.Executor.Template.Labels).To(HaveKeyWithValue(common.LabelMutatedBySparkOperator, "true"))
 			Expect(got.Spec.Driver.Template.Labels["label1"]).To(Equal("value1"))
 			Expect(got.Spec.Executor.Template.Labels["label1"]).To(Equal("value1"))
 			Expect(got.Spec.Driver.Template.Annotations["ann1"]).To(Equal("value1"))

@@ -35,6 +35,7 @@ import (
 	"k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/yaml"
 
 	"github.com/kubeflow/spark-operator/v2/api/v1alpha1"
 	"github.com/kubeflow/spark-operator/v2/pkg/common"
@@ -198,6 +199,50 @@ var _ = Describe("mutateServerPod", func() {
 	})
 
 	Context("when creating a new server pod", func() {
+		DescribeTable("uses the mounted executor template when needed", func(labels, annotations map[string]string, explicit bool) {
+			reconciler.options.DefaultPodLabels = labels
+			reconciler.options.DefaultPodAnnotations = annotations
+			if explicit {
+				conn.Spec.Executor.Template = &corev1.PodTemplateSpec{
+					ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{"team": "custom"}},
+					Spec:       corev1.PodSpec{Containers: []corev1.Container{{Name: common.Spark3DefaultExecutorContainerName, Image: "custom-image"}}},
+				}
+			}
+			before := conn.DeepCopy()
+			cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: conn.Namespace}}
+			pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: conn.Namespace}}
+			Expect(reconciler.mutateConfigMap(context.Background(), conn, cm)).To(Succeed())
+			Expect(reconciler.mutateServerPod(context.Background(), conn, pod)).To(Succeed())
+			Expect(conn).To(Equal(before))
+			args := pod.Spec.Containers[0].Args
+			path := "/tmp/spark/" + ExecutorPodTemplateFileName
+			templateArg := common.SparkKubernetesExecutorPodTemplateFile + "=" + path
+			if !explicit && len(labels) == 0 && len(annotations) == 0 {
+				Expect(args).NotTo(ContainElement(templateArg))
+				return
+			}
+			Expect(args).To(ContainElement(templateArg))
+			Expect(args).To(ContainElement(common.SparkKubernetesExecutorPodTemplateContainerName + "=" + common.Spark3DefaultExecutorContainerName))
+			Expect(pod.Spec.Containers[0].VolumeMounts).To(ContainElement(HaveField("MountPath", path)))
+			var template corev1.PodTemplateSpec
+			Expect(yaml.Unmarshal([]byte(cm.Data[ExecutorPodTemplateFileName]), &template)).To(Succeed())
+			Expect(template.Spec.Containers).To(HaveLen(1))
+			Expect(template.Spec.Containers[0].Name).To(Equal(common.Spark3DefaultExecutorContainerName))
+			if explicit {
+				Expect(template.Labels).To(HaveKeyWithValue("team", "custom"))
+				Expect(template.Spec.Containers[0].Image).To(Equal("custom-image"))
+			} else {
+				Expect(template.Labels).To(Equal(labels))
+			}
+			Expect(template.Annotations).To(Equal(annotations))
+		},
+			Entry("no defaults or template", nil, nil, false),
+			Entry("labels alone", map[string]string{"team": "platform"}, nil, false),
+			Entry("annotations alone", nil, map[string]string{"note": "owner: data"}, false),
+			Entry("explicit template only", nil, nil, true),
+			Entry("defaults with explicit template", map[string]string{"team": "platform"}, map[string]string{"note": "hello"}, true),
+		)
+
 		It("should pass each generated option as a separate container argument", func() {
 			redactionRegex := "(?i)secret|password|token|access[.]key"
 			conn.Spec.SparkConf = map[string]string{
