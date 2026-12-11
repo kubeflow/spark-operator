@@ -29,8 +29,14 @@ import (
 
 type sparkConnectOptionFunc func(*v1alpha1.SparkConnect) ([]string, error)
 
+type invalidS3ACredentialReference struct{ error }
+
 // buildStartConnectServerArgs returns the arguments for starting Spark Connect server.
 func buildStartConnectServerArgs(conn *v1alpha1.SparkConnect) ([]string, error) {
+	if err := util.ValidateS3ACredentialReferences(conn.Spec.SparkConf, conn.Spec.HadoopConf, true); err != nil {
+		return nil, invalidS3ACredentialReference{err}
+	}
+
 	optionFuncs := []sparkConnectOptionFunc{
 		masterOption,
 		namespaceOption,
