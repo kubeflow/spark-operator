@@ -528,7 +528,7 @@ var _ = Describe("SparkApplication Controller", func() {
 			)
 			result, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 			Expect(err).NotTo(HaveOccurred())
-			Expect(result.Requeue).To(BeFalse())
+			Expect(result.RequeueAfter).To(BeZero())
 
 			app := &v1beta2.SparkApplication{}
 			Expect(k8sClient.Get(ctx, key, app)).To(Succeed())
@@ -596,7 +596,7 @@ var _ = Describe("SparkApplication Controller", func() {
 			)
 			result, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 			Expect(err).NotTo(HaveOccurred())
-			Expect(result.Requeue).To(BeFalse())
+			Expect(result.RequeueAfter).To(BeZero())
 
 			app := &v1beta2.SparkApplication{}
 			Expect(k8sClient.Get(ctx, key, app)).To(Succeed())
@@ -788,7 +788,7 @@ var _ = Describe("SparkApplication Controller", func() {
 			)
 			result, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 			Expect(err).NotTo(HaveOccurred())
-			Expect(result.Requeue).To(BeFalse())
+			Expect(result.RequeueAfter).To(BeZero())
 		})
 
 		It("Should requeue without an error when the status update conflicts", func() {
@@ -825,7 +825,7 @@ var _ = Describe("SparkApplication Controller", func() {
 			)
 			result, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 			Expect(err).NotTo(HaveOccurred())
-			Expect(result.Requeue).To(BeTrue())
+			Expect(result.RequeueAfter).To(Equal(time.Second))
 
 			By("Reconciling again once the cache has caught up")
 			reconciler = sparkapplication.NewReconciler(
@@ -839,7 +839,7 @@ var _ = Describe("SparkApplication Controller", func() {
 			)
 			result, err = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 			Expect(err).NotTo(HaveOccurred())
-			Expect(result.Requeue).To(BeFalse())
+			Expect(result.RequeueAfter).To(BeZero())
 
 			Expect(k8sClient.Get(ctx, key, app)).To(Succeed())
 			Expect(app.Status.ExecutorState).To(HaveKeyWithValue("test-exec1", v1beta2.ExecutorStateCompleted))
@@ -903,7 +903,7 @@ var _ = Describe("SparkApplication Controller", func() {
 			)
 			result, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 			Expect(err).NotTo(HaveOccurred())
-			Expect(result.Requeue).To(BeFalse())
+			Expect(result.RequeueAfter).To(BeZero())
 		})
 	})
 
@@ -955,7 +955,7 @@ var _ = Describe("SparkApplication Controller", func() {
 			)
 			result, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 			Expect(err).NotTo(HaveOccurred())
-			Expect(result.Requeue).To(BeFalse())
+			Expect(result.RequeueAfter).To(BeZero())
 		})
 	})
 
@@ -1011,7 +1011,6 @@ var _ = Describe("SparkApplication Controller", func() {
 
 			// The app has not yet expired, so it must be requeued (not deleted immediately)
 			// after roughly the remaining TTL (60s TTL - ~30s survived).
-			Expect(result.Requeue).To(BeFalse())
 			Expect(result.RequeueAfter).To(BeNumerically(">", time.Duration(0)))
 			Expect(result.RequeueAfter).To(BeNumerically("<=", 30*time.Second))
 
@@ -1073,7 +1072,6 @@ var _ = Describe("SparkApplication Controller", func() {
 
 			// A zero default TTL disables the feature: no default is applied, so the app is
 			// neither deleted nor requeued for later deletion.
-			Expect(result.Requeue).To(BeFalse())
 			Expect(result.RequeueAfter).To(Equal(time.Duration(0)))
 
 			// The app must still exist.
@@ -1133,7 +1131,7 @@ var _ = Describe("SparkApplication Controller", func() {
 			)
 			result, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 			Expect(err).NotTo(HaveOccurred())
-			Expect(result.Requeue).To(BeFalse())
+			Expect(result.RequeueAfter).To(BeZero())
 		})
 	})
 
@@ -1193,7 +1191,7 @@ var _ = Describe("SparkApplication Controller", func() {
 			)
 			result, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 			Expect(err).NotTo(HaveOccurred())
-			Expect(result.Requeue).To(BeFalse())
+			Expect(result.RequeueAfter).To(BeZero())
 		})
 	})
 
@@ -1276,7 +1274,7 @@ var _ = Describe("SparkApplication Controller", func() {
 			)
 			result, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 			Expect(err).NotTo(HaveOccurred())
-			Expect(result.Requeue).To(BeFalse())
+			Expect(result.RequeueAfter).To(BeZero())
 
 			app := &v1beta2.SparkApplication{}
 			Expect(k8sClient.Get(ctx, key, app)).NotTo(HaveOccurred())
@@ -1296,7 +1294,7 @@ var _ = Describe("SparkApplication Controller", func() {
 			)
 			result, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 			Expect(err).NotTo(HaveOccurred())
-			Expect(result.Requeue).To(BeFalse())
+			Expect(result.RequeueAfter).To(BeZero())
 
 			app := &v1beta2.SparkApplication{}
 			Expect(k8sClient.Get(ctx, key, app)).NotTo(HaveOccurred())
@@ -1731,7 +1729,7 @@ var _ = Describe("SparkApplication Controller", func() {
 					)
 					result, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 					Expect(err).NotTo(HaveOccurred())
-					Expect(result.Requeue).To(BeFalse())
+					Expect(result.RequeueAfter).To(BeZero())
 
 					app := &v1beta2.SparkApplication{}
 					Expect(k8sClient.Get(ctx, key, app)).NotTo(HaveOccurred())
@@ -1797,7 +1795,7 @@ var _ = Describe("SparkApplication Controller", func() {
 					)
 					result, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 					Expect(err).NotTo(HaveOccurred())
-					Expect(result.Requeue).To(BeFalse())
+					Expect(result.RequeueAfter).To(BeZero())
 
 					app := &v1beta2.SparkApplication{}
 					Expect(k8sClient.Get(ctx, key, app)).NotTo(HaveOccurred())
@@ -1831,7 +1829,7 @@ var _ = Describe("SparkApplication Controller", func() {
 					)
 					result, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 					Expect(err).NotTo(HaveOccurred())
-					Expect(result.Requeue).To(BeFalse())
+					Expect(result.RequeueAfter).To(BeZero())
 
 					app := &v1beta2.SparkApplication{}
 					Expect(k8sClient.Get(ctx, key, app)).NotTo(HaveOccurred())
@@ -1865,7 +1863,7 @@ var _ = Describe("SparkApplication Controller", func() {
 					)
 					result, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 					Expect(err).NotTo(HaveOccurred())
-					Expect(result.Requeue).To(BeFalse())
+					Expect(result.RequeueAfter).To(BeZero())
 
 					app := &v1beta2.SparkApplication{}
 					Expect(k8sClient.Get(ctx, key, app)).NotTo(HaveOccurred())
@@ -1909,7 +1907,7 @@ var _ = Describe("SparkApplication Controller", func() {
 					)
 					result, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 					Expect(err).NotTo(HaveOccurred())
-					Expect(result.Requeue).To(BeFalse())
+					Expect(result.RequeueAfter).To(BeZero())
 
 					Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(driverPod), &corev1.Pod{})).To(Satisfy(errors.IsNotFound))
 					app := &v1beta2.SparkApplication{}
@@ -1946,7 +1944,7 @@ var _ = Describe("SparkApplication Controller", func() {
 					)
 					result, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 					Expect(err).NotTo(HaveOccurred())
-					Expect(result.Requeue).To(BeFalse())
+					Expect(result.RequeueAfter).To(BeZero())
 
 					app := &v1beta2.SparkApplication{}
 					Expect(k8sClient.Get(ctx, key, app)).NotTo(HaveOccurred())
@@ -1990,7 +1988,7 @@ var _ = Describe("SparkApplication Controller", func() {
 					)
 					result, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 					Expect(err).NotTo(HaveOccurred())
-					Expect(result.Requeue).To(BeFalse())
+					Expect(result.RequeueAfter).To(BeZero())
 
 					Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(driverPod), &corev1.Pod{})).To(Satisfy(errors.IsNotFound))
 					app := &v1beta2.SparkApplication{}
@@ -2000,7 +1998,7 @@ var _ = Describe("SparkApplication Controller", func() {
 					By("Reconciling the Suspended SparkApplication with Suspend=false")
 					result, err = reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 					Expect(err).NotTo(HaveOccurred())
-					Expect(result.Requeue).To(BeFalse())
+					Expect(result.RequeueAfter).To(BeZero())
 					app = &v1beta2.SparkApplication{}
 					Expect(k8sClient.Get(ctx, key, app)).NotTo(HaveOccurred())
 					Expect(app.Status.AppState).To(BeEquivalentTo(v1beta2.ApplicationState{State: v1beta2.ApplicationStateResuming}))
