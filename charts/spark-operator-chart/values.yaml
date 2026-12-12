@@ -124,6 +124,8 @@ controller:
     enabled: false
   - name: DefaultTimeToLive
     enabled: false
+  - name: ExecutorCounts
+    enabled: false
 
   # -- The number of old history to retain to allow rollback.
   revisionHistoryLimit: 10
