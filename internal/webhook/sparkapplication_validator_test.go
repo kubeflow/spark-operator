@@ -24,6 +24,7 @@ import (
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -690,5 +691,197 @@ func TestSparkApplicationValidatorValidateUpdate_ClientModeRejected(t *testing.T
 
 	if _, err := validator.ValidateUpdate(context.Background(), oldApp, newApp); err == nil || !strings.Contains(err.Error(), "no longer supported") {
 		t.Fatalf("expected client mode to be rejected, got %v", err)
+	}
+}
+
+func TestSparkApplicationValidatorValidateCreate_ServiceOptions(t *testing.T) {
+	unknownType := corev1.ServiceType("Foo")
+	externalName := corev1.ServiceTypeExternalName
+	nodePort := corev1.ServiceTypeNodePort
+	emptyType := corev1.ServiceType("")
+	loadBalancer := corev1.ServiceTypeLoadBalancer
+	sourceRanges := corev1.AnnotationLoadBalancerSourceRangesKey
+
+	tests := []struct {
+		name      string
+		ui        *v1beta2.SparkUIConfiguration
+		ingress   []v1beta2.DriverIngressConfiguration
+		sparkConf map[string]string
+		wantError string
+	}{
+		{
+			name: "valid sparkUIOptions",
+			ui: &v1beta2.SparkUIConfiguration{
+				ServicePort:        ptr.To[int32](4041),
+				ServicePortName:    ptr.To("spark-ui"),
+				ServiceType:        &nodePort,
+				ServiceLabels:      map[string]string{"team": "data-eng"},
+				ServiceAnnotations: map[string]string{"example.com/owner": "data eng"},
+			},
+		},
+		{
+			name:      "sparkUIOptions servicePort out of range",
+			ui:        &v1beta2.SparkUIConfiguration{ServicePort: ptr.To[int32](70000)},
+			wantError: "spec.sparkUIOptions.servicePort",
+		},
+		{
+			name:      "sparkUIOptions servicePortName with uppercase letters",
+			ui:        &v1beta2.SparkUIConfiguration{ServicePortName: ptr.To("SparkUI")},
+			wantError: "spec.sparkUIOptions.servicePortName",
+		},
+		{
+			name:      "sparkUIOptions unknown serviceType",
+			ui:        &v1beta2.SparkUIConfiguration{ServiceType: &unknownType},
+			wantError: "spec.sparkUIOptions.serviceType",
+		},
+		{
+			name:      "sparkUIOptions ExternalName serviceType",
+			ui:        &v1beta2.SparkUIConfiguration{ServiceType: &externalName},
+			wantError: "spec.sparkUIOptions.serviceType",
+		},
+		{
+			name:      "sparkUIOptions invalid label value",
+			ui:        &v1beta2.SparkUIConfiguration{ServiceLabels: map[string]string{"team": "data eng"}},
+			wantError: "spec.sparkUIOptions.serviceLabels",
+		},
+		{
+			name:      "sparkUIOptions invalid annotation key",
+			ui:        &v1beta2.SparkUIConfiguration{ServiceAnnotations: map[string]string{"bad key": "value"}},
+			wantError: "spec.sparkUIOptions.serviceAnnotations",
+		},
+		{
+			name: "sparkUIOptions empty serviceType is treated as unset",
+			ui:   &v1beta2.SparkUIConfiguration{ServiceType: &emptyType},
+		},
+		{
+			name: "valid sparkUIOptions ingress fields",
+			ui: &v1beta2.SparkUIConfiguration{
+				IngressAnnotations: map[string]string{"nginx.ingress.kubernetes.io/rewrite-target": "/"},
+				IngressTLS:         []networkingv1.IngressTLS{{Hosts: []string{"spark.example.com", "*.example.com"}, SecretName: "spark-tls"}},
+			},
+		},
+		{
+			name:      "sparkUIOptions invalid ingressAnnotations key",
+			ui:        &v1beta2.SparkUIConfiguration{IngressAnnotations: map[string]string{"bad key": "value"}},
+			wantError: "spec.sparkUIOptions.ingressAnnotations",
+		},
+		{
+			name:      "sparkUIOptions invalid ingressTLS host",
+			ui:        &v1beta2.SparkUIConfiguration{IngressTLS: []networkingv1.IngressTLS{{Hosts: []string{"Spark_UI.example.com"}}}},
+			wantError: "spec.sparkUIOptions.ingressTLS[0].hosts[0]",
+		},
+		{
+			name:      "sparkUIOptions invalid ingressTLS wildcard host",
+			ui:        &v1beta2.SparkUIConfiguration{IngressTLS: []networkingv1.IngressTLS{{Hosts: []string{"spark.*.example.com"}}}},
+			wantError: "spec.sparkUIOptions.ingressTLS[0].hosts[0]",
+		},
+		{
+			name:      "sparkUIOptions invalid ingressTLS secretName",
+			ui:        &v1beta2.SparkUIConfiguration{IngressTLS: []networkingv1.IngressTLS{{SecretName: "Spark_TLS"}}},
+			wantError: "spec.sparkUIOptions.ingressTLS[0].secretName",
+		},
+		{
+			name:      "valid spark.ui.port",
+			sparkConf: map[string]string{"spark.ui.port": "4041"},
+		},
+		{
+			name:      "spark.ui.port out of range",
+			sparkConf: map[string]string{"spark.ui.port": "70000"},
+			wantError: "spec.sparkConf[spark.ui.port]",
+		},
+		{
+			name:      "spark.ui.port zero",
+			sparkConf: map[string]string{"spark.ui.port": "0"},
+			wantError: "spec.sparkConf[spark.ui.port]",
+		},
+		{
+			name:      "spark.ui.port not an integer",
+			sparkConf: map[string]string{"spark.ui.port": "ui"},
+			wantError: "spec.sparkConf[spark.ui.port]",
+		},
+		{
+			name:      "spark.ui.port with surrounding whitespace",
+			sparkConf: map[string]string{"spark.ui.port": " 4041 "},
+		},
+		{
+			name: "sparkUIOptions source ranges annotation on a LoadBalancer Service",
+			ui: &v1beta2.SparkUIConfiguration{
+				ServiceType:        &loadBalancer,
+				ServiceAnnotations: map[string]string{sourceRanges: "10.0.0.0/8, 192.168.0.0/16"},
+			},
+		},
+		{
+			name:      "sparkUIOptions source ranges annotation on the default ClusterIP Service",
+			ui:        &v1beta2.SparkUIConfiguration{ServiceAnnotations: map[string]string{sourceRanges: "10.0.0.0/8"}},
+			wantError: "spec.sparkUIOptions.serviceAnnotations[service.beta.kubernetes.io/load-balancer-source-ranges]",
+		},
+		{
+			name: "sparkUIOptions source ranges annotation with an invalid CIDR",
+			ui: &v1beta2.SparkUIConfiguration{
+				ServiceType:        &loadBalancer,
+				ServiceAnnotations: map[string]string{sourceRanges: "10.0.0.0/8,not-a-cidr"},
+			},
+			wantError: "spec.sparkUIOptions.serviceAnnotations[service.beta.kubernetes.io/load-balancer-source-ranges]",
+		},
+		{
+			name: "driverIngressOptions source ranges annotation on the default ClusterIP Service",
+			ingress: []v1beta2.DriverIngressConfiguration{{
+				ServicePort:        ptr.To[int32](4040),
+				ServicePortName:    ptr.To("driver-ui"),
+				IngressURLFormat:   "http://spark",
+				ServiceAnnotations: map[string]string{sourceRanges: "10.0.0.0/8"},
+			}},
+			wantError: "spec.driverIngressOptions[0].serviceAnnotations[service.beta.kubernetes.io/load-balancer-source-ranges]",
+		},
+		{
+			name: "driverIngressOptions invalid ingressTLS host",
+			ingress: []v1beta2.DriverIngressConfiguration{{
+				ServicePort:      ptr.To[int32](4040),
+				ServicePortName:  ptr.To("driver-ui"),
+				IngressURLFormat: "http://spark",
+				IngressTLS:       []networkingv1.IngressTLS{{Hosts: []string{"-bad-.example.com"}}},
+			}},
+			wantError: "spec.driverIngressOptions[0].ingressTLS[0].hosts[0]",
+		},
+		{
+			name: "driverIngressOptions invalid servicePortName",
+			ingress: []v1beta2.DriverIngressConfiguration{{
+				ServicePort:      ptr.To[int32](4040),
+				ServicePortName:  ptr.To("Driver_UI"),
+				IngressURLFormat: "http://spark",
+			}},
+			wantError: "spec.driverIngressOptions[0].servicePortName",
+		},
+		{
+			name: "driverIngressOptions invalid label value",
+			ingress: []v1beta2.DriverIngressConfiguration{{
+				ServicePort:      ptr.To[int32](4040),
+				ServicePortName:  ptr.To("driver-ui"),
+				ServiceLabels:    map[string]string{"team": "data eng"},
+				IngressURLFormat: "http://spark",
+			}},
+			wantError: "spec.driverIngressOptions[0].serviceLabels",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			validator := newTestValidator(t, false)
+			app := newSparkApplication()
+			app.Spec.SparkUIOptions = tt.ui
+			app.Spec.DriverIngressOptions = tt.ingress
+			app.Spec.SparkConf = tt.sparkConf
+
+			_, err := validator.ValidateCreate(context.Background(), app)
+			if tt.wantError == "" {
+				if err != nil {
+					t.Fatalf("expected success, got %v", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tt.wantError) {
+				t.Fatalf("expected error for %s, got %v", tt.wantError, err)
+			}
+		})
 	}
 }
