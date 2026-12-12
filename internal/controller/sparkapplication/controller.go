@@ -1299,26 +1299,36 @@ func (r *Reconciler) deleteDriverPod(ctx context.Context, app *v1beta2.SparkAppl
 	return nil
 }
 
-func (r *Reconciler) deleteWebUIService(ctx context.Context, app *v1beta2.SparkApplication) error {
-	logger := log.FromContext(ctx)
+// getWebUIService returns the app's web UI service from the cache, or nil if it is gone or not owned by the app.
+func (r *Reconciler) getWebUIService(ctx context.Context, app *v1beta2.SparkApplication) (*corev1.Service, error) {
 	svcName := app.Status.DriverInfo.WebUIServiceName
 	if svcName == "" {
-		return nil
+		if !r.options.EnableUIService {
+			return nil, nil
+		}
+		svcName = util.GetDefaultUIServiceName(app)
 	}
-	logger.Info("Deleting Spark web UI service", "service", svcName)
-	if err := r.client.Delete(
-		ctx,
-		&corev1.Service{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      svcName,
-				Namespace: app.Namespace,
-			},
-		},
-		&client.DeleteOptions{
-			GracePeriodSeconds: ptr.To[int64](0),
-		},
-	); err != nil && !errors.IsNotFound(err) {
+	svc := &corev1.Service{}
+	if err := r.client.Get(ctx, types.NamespacedName{Name: svcName, Namespace: app.Namespace}, svc); err != nil {
+		if errors.IsNotFound(err) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("failed to get Spark UI service %s: %v", svcName, err)
+	}
+	if !metav1.IsControlledBy(svc, app) {
+		return nil, nil
+	}
+	return svc, nil
+}
+
+func (r *Reconciler) deleteWebUIService(ctx context.Context, app *v1beta2.SparkApplication) error {
+	svc, err := r.getWebUIService(ctx, app)
+	if err != nil || svc == nil {
 		return err
+	}
+	log.FromContext(ctx).Info("Deleting Spark web UI service", "service", svc.Name)
+	if err := r.client.Delete(ctx, svc, &client.DeleteOptions{GracePeriodSeconds: ptr.To[int64](0)}); err != nil && !errors.IsNotFound(err) {
+		return fmt.Errorf("failed to delete Spark UI service %s: %v", svc.Name, err)
 	}
 	return nil
 }
@@ -1614,6 +1624,18 @@ func (r *Reconciler) cleanUpOnTermination(ctx context.Context, _, newApp *v1beta
 	// every reconcile of an already-terminal app and deleteDriverPDB is
 	// idempotent.
 	if err := r.deleteDriverPDB(ctx, newApp); err != nil {
+		return err
+	}
+	// The cached UI service is the marker: once it is gone there is nothing left to clean up.
+	svc, err := r.getWebUIService(ctx, newApp)
+	if err != nil || svc == nil {
+		return err
+	}
+	// Ingress first, so a failed ingress delete keeps the marker and is retried.
+	if err := r.deleteWebUIIngress(ctx, newApp); err != nil {
+		return err
+	}
+	if err := r.deleteWebUIService(ctx, newApp); err != nil {
 		return err
 	}
 	return nil
