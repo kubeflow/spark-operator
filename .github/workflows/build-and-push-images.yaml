@@ -41,7 +41,6 @@ permissions:
 
 env:
   IMAGE_REGISTRY: ghcr.io
-  KUBECTL_VERSION: 1.33.2
 
 jobs:
   build:
@@ -68,6 +67,20 @@ jobs:
         with:
           ref: ${{ inputs.ref }}
           persist-credentials: false
+
+      - name: Set kubectl version
+        run: |
+          # Refs from before kubectl-version.txt existed fall back to the Dockerfile default.
+          if [ -f .github/kubectl-version.txt ]; then
+            version=$(tr -d '[:space:]' < .github/kubectl-version.txt)
+          else
+            version=$(sed -n 's/^ARG KUBECTL_VERSION=//p' docker/Dockerfile.kubectl)
+          fi
+          if [ -z "${version}" ]; then
+            echo "No kubectl version found" >&2
+            exit 1
+          fi
+          echo "KUBECTL_VERSION=${version}" >> "$GITHUB_ENV"
 
       - name: Check that a versioned publication matches its tag
         if: inputs.publish && inputs.version != 'latest'
