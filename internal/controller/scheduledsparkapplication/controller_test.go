@@ -19,6 +19,7 @@ package scheduledsparkapplication
 import (
 	"context"
 	stderrors "errors"
+	"maps"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -263,29 +264,71 @@ var _ = Describe("ScheduledSparkApplication Controller", func() {
 	})
 })
 
-var _ = Describe("ScheduledSparkApplication run labels", func() {
-	It("keeps a generated run associated with its schedule", func() {
-		schedule := &v1beta2.ScheduledSparkApplication{ObjectMeta: metav1.ObjectMeta{
-			Name:      "scheduled-job",
-			Namespace: "default",
-			Labels: map[string]string{
-				common.LabelScheduledSparkAppName: "other-schedule",
-				"example.com/team":                "analytics",
-			},
-		}}
-		kubeClient := fake.NewClientBuilder().WithScheme(k8sClient.Scheme()).Build()
-		r := &Reconciler{client: kubeClient}
+var _ = Describe("createSparkApplication", func() {
+	var reconciler *Reconciler
 
-		run, err := r.createSparkApplication(schedule, time.Now())
+	BeforeEach(func() {
+		fakeClient := fake.NewClientBuilder().WithScheme(k8sClient.Scheme()).Build()
+		reconciler = NewReconciler(
+			fakeClient.Scheme(),
+			fakeClient,
+			nil,
+			clock.RealClock{},
+			Options{Namespaces: []string{"default"}, TimestampPrecision: "nanos"},
+		)
+	})
+
+	newScheduledApp := func(name string, labels map[string]string) *v1beta2.ScheduledSparkApplication {
+		return &v1beta2.ScheduledSparkApplication{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "default", Labels: labels},
+		}
+	}
+
+	DescribeTable("should copy the schedule labels and set the run association",
+		func(scheduleLabels map[string]string, expectedRunLabels map[string]string) {
+			scheduledApp := newScheduledApp("test-scheduled-app", scheduleLabels)
+			labelsBefore := maps.Clone(scheduleLabels)
+
+			run, err := reconciler.createSparkApplication(scheduledApp, time.Now())
+			Expect(err).NotTo(HaveOccurred())
+			Expect(run.Labels).To(Equal(expectedRunLabels))
+			Expect(scheduledApp.Labels).To(Equal(labelsBefore), "the schedule's own labels must not be modified")
+		},
+		Entry("schedule without labels", nil, map[string]string{
+			common.LabelScheduledSparkAppName: "test-scheduled-app",
+		}),
+		Entry("schedule with ordinary labels", map[string]string{
+			"example.com/team": "analytics",
+		}, map[string]string{
+			"example.com/team":                "analytics",
+			common.LabelScheduledSparkAppName: "test-scheduled-app",
+		}),
+		Entry("schedule with a conflicting association label", map[string]string{
+			"example.com/team":                "analytics",
+			common.LabelScheduledSparkAppName: "other-scheduled-app",
+		}, map[string]string{
+			"example.com/team":                "analytics",
+			common.LabelScheduledSparkAppName: "test-scheduled-app",
+		}),
+	)
+
+	It("should list the run only under its own schedule", func() {
+		scheduledApp := newScheduledApp("test-scheduled-app", map[string]string{
+			common.LabelScheduledSparkAppName: "other-scheduled-app",
+		})
+		otherScheduledApp := newScheduledApp("other-scheduled-app", nil)
+
+		run, err := reconciler.createSparkApplication(scheduledApp, time.Now())
 		Expect(err).NotTo(HaveOccurred())
-		Expect(run.Labels).To(HaveKeyWithValue(common.LabelScheduledSparkAppName, schedule.Name))
-		Expect(run.Labels).To(HaveKeyWithValue("example.com/team", "analytics"))
-		Expect(schedule.Labels).To(HaveKeyWithValue(common.LabelScheduledSparkAppName, "other-schedule"))
 
-		runs, err := r.listSparkApplications(schedule)
+		runs, err := reconciler.listSparkApplications(scheduledApp)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(runs).To(HaveLen(1))
 		Expect(runs[0].Name).To(Equal(run.Name))
+
+		otherRuns, err := reconciler.listSparkApplications(otherScheduledApp)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(otherRuns).To(BeEmpty())
 	})
 })
 
