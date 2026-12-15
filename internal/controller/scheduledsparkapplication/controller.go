@@ -279,12 +279,11 @@ func (r *Reconciler) createSparkApplication(
 	scheduledApp *v1beta2.ScheduledSparkApplication,
 	t time.Time,
 ) (*v1beta2.SparkApplication, error) {
-	labels := map[string]string{
-		common.LabelScheduledSparkAppName: scheduledApp.Name,
-	}
+	labels := make(map[string]string, len(scheduledApp.Labels)+1)
 	for key, value := range scheduledApp.Labels {
 		labels[key] = value
 	}
+	labels[common.LabelScheduledSparkAppName] = scheduledApp.Name
 	app := &v1beta2.SparkApplication{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      fmt.Sprintf("%s-%s", scheduledApp.Name, formatTimestamp(t, r.options.TimestampPrecision)),
