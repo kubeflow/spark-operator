@@ -17,6 +17,7 @@ limitations under the License.
 package webhook
 
 import (
+	"fmt"
 	"slices"
 	"strconv"
 	"strings"
@@ -57,6 +58,12 @@ func validateServiceOptions(spec *v1beta2.SparkApplicationSpec, root *field.Path
 	return errs.ToAggregate()
 }
 
+// The port range Spark accepts for spark.ui.port, apart from 0.
+const (
+	minSparkUIPort = 1024
+	maxSparkUIPort = 65535
+)
+
 // validateSparkUIPort checks spark.ui.port because the controller uses it as the web UI Service target port, and as the Service port when sparkUIOptions is unset.
 func validateSparkUIPort(sparkConf map[string]string, path *field.Path) field.ErrorList {
 	value, ok := sparkConf[common.SparkUIPortKey]
@@ -69,11 +76,11 @@ func validateSparkUIPort(sparkConf map[string]string, path *field.Path) field.Er
 	if err != nil {
 		return field.ErrorList{field.Invalid(path, value, "must be an integer")}
 	}
-	var errs field.ErrorList
-	for _, msg := range validation.IsValidPortNum(port) {
-		errs = append(errs, field.Invalid(path, value, msg))
+	// Spark only binds the web UI to 1024-65535, or to a random port for 0, which the Service cannot target.
+	if port < minSparkUIPort || port > maxSparkUIPort {
+		return field.ErrorList{field.Invalid(path, value, fmt.Sprintf("must be between %d and %d, inclusive", minSparkUIPort, maxSparkUIPort))}
 	}
-	return errs
+	return nil
 }
 
 func validateServiceFields(path *field.Path, port *int32, portName *string, serviceType *corev1.ServiceType, labels, annotations map[string]string) field.ErrorList {

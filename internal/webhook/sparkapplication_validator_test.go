@@ -887,6 +887,34 @@ func TestSparkApplicationValidatorValidateCreate_ServiceOptions(t *testing.T) {
 			wantError: "spec.sparkConf[spark.ui.port]",
 		},
 		{
+			name:      "spark.ui.port negative",
+			sparkConf: map[string]string{"spark.ui.port": "-1"},
+			wantError: "spec.sparkConf[spark.ui.port]",
+		},
+		{
+			name:      "spark.ui.port below 1024",
+			sparkConf: map[string]string{"spark.ui.port": "1023"},
+			wantError: "spec.sparkConf[spark.ui.port]",
+		},
+		{
+			name:      "spark.ui.port 80",
+			sparkConf: map[string]string{"spark.ui.port": "80"},
+			wantError: "spec.sparkConf[spark.ui.port]",
+		},
+		{
+			name:      "spark.ui.port lowest accepted by Spark",
+			sparkConf: map[string]string{"spark.ui.port": "1024"},
+		},
+		{
+			name:      "spark.ui.port highest",
+			sparkConf: map[string]string{"spark.ui.port": "65535"},
+		},
+		{
+			name:      "spark.ui.port above 65535",
+			sparkConf: map[string]string{"spark.ui.port": "65536"},
+			wantError: "spec.sparkConf[spark.ui.port]",
+		},
+		{
 			name:      "spark.ui.port not an integer",
 			sparkConf: map[string]string{"spark.ui.port": "ui"},
 			wantError: "spec.sparkConf[spark.ui.port]",
