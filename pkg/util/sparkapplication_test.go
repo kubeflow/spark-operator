@@ -430,6 +430,27 @@ var _ = Describe("Check if IsDynamicAllocationEnabled", func() {
 			Expect(util.IsDynamicAllocationEnabled(app)).To(BeTrue())
 		})
 	})
+	Context("when app.Spec.DynamicAllocation is False but True in app.Spec.SparkConf", func() {
+		app := &v1beta2.SparkApplication{
+			Spec: v1beta2.SparkApplicationSpec{
+				DynamicAllocation: &v1beta2.DynamicAllocation{Enabled: false},
+				SparkConf:         map[string]string{"spark.dynamicAllocation.enabled": "true"},
+			},
+		}
+		It("Should return true", func() {
+			Expect(util.IsDynamicAllocationEnabled(app)).To(BeTrue())
+		})
+	})
+	Context("when app.Spec.SparkConf has a padded, differently cased value", func() {
+		app := &v1beta2.SparkApplication{
+			Spec: v1beta2.SparkApplicationSpec{
+				SparkConf: map[string]string{"spark.dynamicAllocation.enabled": " TRUE "},
+			},
+		}
+		It("Should return true", func() {
+			Expect(util.IsDynamicAllocationEnabled(app)).To(BeTrue())
+		})
+	})
 	Context("when app.Spec.DynamicAllocation is nil and not set in app.Spec.SparkConf", func() {
 		app := &v1beta2.SparkApplication{
 			ObjectMeta: metav1.ObjectMeta{

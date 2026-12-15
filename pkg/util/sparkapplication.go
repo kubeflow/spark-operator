@@ -20,7 +20,6 @@ import (
 	"crypto/md5"
 	"fmt"
 	"reflect"
-	"strconv"
 	"strings"
 	"time"
 
@@ -538,13 +537,12 @@ func GetInitialExecutorNumber(app *v1beta2.SparkApplication) int32 {
 }
 
 // IsDynamicAllocationEnabled determines if Spark Dynamic Allocation is enabled in app.Spec.DynamicAllocation or in
-// app.Spec.SparkConf. app.Spec.DynamicAllocation configs will take precedence over app.Spec.SparkConf configs.
+// app.Spec.SparkConf. It is enabled if either of them enables it.
 func IsDynamicAllocationEnabled(app *v1beta2.SparkApplication) bool {
-	if app.Spec.DynamicAllocation != nil {
-		return app.Spec.DynamicAllocation.Enabled
+	if app.Spec.DynamicAllocation != nil && app.Spec.DynamicAllocation.Enabled {
+		return true
 	}
-	dynamicAllocationConfVal, _ := strconv.ParseBool(app.Spec.SparkConf[common.SparkDynamicAllocationEnabled])
-	return dynamicAllocationConfVal
+	return strings.EqualFold(strings.TrimSpace(app.Spec.SparkConf[common.SparkDynamicAllocationEnabled]), "true")
 }
 
 // ApplyDefaultDriverServiceAccount returns a SparkApplication whose driver service account is
