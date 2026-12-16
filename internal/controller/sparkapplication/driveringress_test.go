@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"net/url"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -35,6 +36,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	"github.com/kubeflow/spark-operator/v2/api/v1beta2"
 	"github.com/kubeflow/spark-operator/v2/pkg/common"
@@ -692,22 +694,17 @@ func TestDriverIngressAnnotationMutationPrevention(t *testing.T) {
 }
 
 func TestFailingApplicationCleansUpUnrecordedWebUI(t *testing.T) {
-	previous := util.IngressCapabilities
-	t.Cleanup(func() { util.IngressCapabilities = previous })
-	s := runtime.NewScheme()
-	require.NoError(t, corev1.AddToScheme(s))
-	require.NoError(t, networkingv1.AddToScheme(s))
-	require.NoError(t, extensionsv1beta1.AddToScheme(s))
-	require.NoError(t, v1beta2.AddToScheme(s))
-
+	s := webUIScheme(t)
 	for _, tc := range []struct {
-		name    string
-		legacy  bool
-		foreign bool
+		name       string
+		legacy     bool
+		foreign    bool
+		failDelete bool
 	}{
 		{name: "owned"},
 		{name: "legacy ingress", legacy: true},
 		{name: "previous application with the same name", foreign: true},
+		{name: "terminal failure before cleanup error", failDelete: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			app := &v1beta2.SparkApplication{ObjectMeta: metav1.ObjectMeta{
@@ -735,7 +732,25 @@ func TestFailingApplicationCleansUpUnrecordedWebUI(t *testing.T) {
 
 			c := fake.NewClientBuilder().WithScheme(s).WithObjects(app, svc, ing).WithStatusSubresource(app).Build()
 			r := Reconciler{client: c}
-			_, err := r.reconcileFailingSparkApplication(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(app)})
+			deleteErr := fmt.Errorf("UI delete failed")
+			if tc.failDelete {
+				r.client = interceptor.NewClient(c, interceptor.Funcs{
+					Delete: func(context.Context, client.WithWatch, client.Object, ...client.DeleteOption) error { return deleteErr },
+				})
+			}
+			req := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(app)}
+			ctx := t.Context()
+			_, err := r.reconcileFailingSparkApplication(ctx, req)
+			require.NoError(t, err)
+			require.NoError(t, c.Get(ctx, req.NamespacedName, app))
+
+			require.Equal(t, v1beta2.ApplicationStateFailed, app.Status.AppState.State)
+			_, err = r.reconcileFailedSparkApplication(ctx, req)
+			if tc.failDelete {
+				require.ErrorIs(t, err, deleteErr)
+				r.client = c
+				_, err = r.reconcileFailedSparkApplication(ctx, req)
+			}
 			require.NoError(t, err)
 			for _, obj := range []client.Object{svc, ing} {
 				err := c.Get(t.Context(), client.ObjectKeyFromObject(obj), obj)
@@ -745,6 +760,103 @@ func TestFailingApplicationCleansUpUnrecordedWebUI(t *testing.T) {
 					assert.NoError(t, err)
 				}
 			}
+		})
+	}
+}
+
+func webUIScheme(t *testing.T) *runtime.Scheme {
+	t.Helper()
+	previous := util.IngressCapabilities
+	t.Cleanup(func() { util.IngressCapabilities = previous })
+	s := runtime.NewScheme()
+	require.NoError(t, corev1.AddToScheme(s))
+	require.NoError(t, networkingv1.AddToScheme(s))
+	require.NoError(t, extensionsv1beta1.AddToScheme(s))
+	require.NoError(t, v1beta2.AddToScheme(s))
+
+	return s
+}
+
+type webUIManager struct {
+	ctrl.Manager
+	reader client.Reader
+}
+
+func (m webUIManager) GetAPIReader() client.Reader { return m.reader }
+
+func TestFailingApplicationWaitsForUnrecordedWebUI(t *testing.T) {
+	s := webUIScheme(t)
+	for _, tc := range []struct {
+		name   string
+		obj    client.Object
+		hidden bool
+		legacy bool
+	}{
+		{name: "service outside the cache", obj: &corev1.Service{}, hidden: true},
+		{name: "service finalizer", obj: &corev1.Service{}},
+		{name: "ingress finalizer", obj: &networkingv1.Ingress{}},
+		{name: "legacy ingress finalizer", obj: &extensionsv1beta1.Ingress{}, legacy: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			app := &v1beta2.SparkApplication{ObjectMeta: metav1.ObjectMeta{
+				Name: "example", Namespace: "default", UID: "current",
+			}}
+			app.Status.AppState.State = v1beta2.ApplicationStateFailing
+			app.Spec.RestartPolicy.Type = v1beta2.RestartPolicyAlways
+			app.Status.SubmissionAttempts = 1
+			app.Status.LastSubmissionAttemptTime = metav1.NewTime(time.Now().Add(-time.Hour))
+			obj := tc.obj
+			obj.SetNamespace(app.Namespace)
+			obj.SetUID("ui")
+			obj.SetOwnerReferences([]metav1.OwnerReference{util.GetOwnerReference(app)})
+			obj.SetName(util.GetDefaultUIIngressName(app))
+			if _, ok := obj.(*corev1.Service); ok {
+				obj.SetName(util.GetDefaultUIServiceName(app))
+			}
+			util.IngressCapabilities = util.Capabilities{"networking.k8s.io/v1": true}
+			if tc.legacy {
+				util.IngressCapabilities = util.Capabilities{"extensions/v1beta1": true}
+			}
+			if !tc.hidden {
+				obj.SetFinalizers([]string{"example.com/hold"})
+			}
+			c := fake.NewClientBuilder().WithScheme(s).WithObjects(app, obj).WithStatusSubresource(app).Build()
+			r := Reconciler{client: c}
+			if tc.hidden {
+				r.manager = webUIManager{reader: c}
+				r.client = interceptor.NewClient(c, interceptor.Funcs{
+					Get: func(ctx context.Context, cl client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+						if _, ok := obj.(*corev1.Service); ok {
+							return errors.NewNotFound(corev1.Resource("services"), key.Name)
+						}
+						return cl.Get(ctx, key, obj, opts...)
+					},
+				})
+			}
+
+			req := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(app)}
+			reconcile := func(want v1beta2.ApplicationStateType) {
+				t.Helper()
+				result, err := r.reconcileFailingSparkApplication(ctx, req)
+				require.NoError(t, err)
+				require.NoError(t, c.Get(ctx, req.NamespacedName, app))
+				require.Equal(t, want, app.Status.AppState.State)
+				if want == v1beta2.ApplicationStateFailing {
+					require.Positive(t, result.RequeueAfter)
+				}
+			}
+			reconcile(v1beta2.ApplicationStateFailing)
+			key := client.ObjectKeyFromObject(obj)
+			if !tc.hidden {
+				reconcile(v1beta2.ApplicationStateFailing)
+				require.NoError(t, c.Get(ctx, key, obj))
+				require.NotNil(t, obj.GetDeletionTimestamp())
+				obj.SetFinalizers(nil)
+				require.NoError(t, c.Update(ctx, obj))
+			}
+			require.True(t, errors.IsNotFound(c.Get(ctx, key, obj)))
+			reconcile(v1beta2.ApplicationStatePendingRerun)
 		})
 	}
 }
