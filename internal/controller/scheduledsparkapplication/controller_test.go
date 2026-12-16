@@ -417,6 +417,52 @@ var _ = Describe("ScheduledSparkApplication stored in client mode before the upg
 	})
 })
 
+var _ = Describe("ScheduledSparkApplication with invalid S3A credentials", func() {
+	It("preserves the active run when a Replace schedule is due", func(ctx SpecContext) {
+		now := time.Now()
+		schedule := &v1beta2.ScheduledSparkApplication{
+			ObjectMeta: metav1.ObjectMeta{Name: "job", Namespace: "default"},
+			Spec: v1beta2.ScheduledSparkApplicationSpec{
+				Schedule:          "@every 1m",
+				ConcurrencyPolicy: v1beta2.ConcurrencyReplace,
+				Template: v1beta2.SparkApplicationSpec{
+					HadoopConf: map[string]string{"fs.s3a.secret.key": "$DUMMY_SECRET"},
+				},
+			},
+			Status: v1beta2.ScheduledSparkApplicationStatus{
+				ScheduleState: v1beta2.ScheduleStateScheduled,
+				NextRun:       metav1.NewTime(now.Add(-time.Minute)),
+				LastRunName:   "active",
+			},
+		}
+		run := &v1beta2.SparkApplication{
+			ObjectMeta: metav1.ObjectMeta{
+				Name: "active", Namespace: schedule.Namespace,
+				Labels: map[string]string{common.LabelScheduledSparkAppName: schedule.Name},
+			},
+			Status: v1beta2.SparkApplicationStatus{
+				AppState: v1beta2.ApplicationState{State: v1beta2.ApplicationStateRunning},
+			},
+		}
+		c := fake.NewClientBuilder().WithScheme(k8sClient.Scheme()).WithObjects(schedule, run).
+			WithStatusSubresource(schedule).Build()
+		r := NewReconciler(c.Scheme(), c, nil, testingclock.NewFakeClock(now), Options{})
+		key := client.ObjectKeyFromObject(schedule)
+		result, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(c.Get(ctx, client.ObjectKeyFromObject(run), run)).To(Succeed())
+		runs := &v1beta2.SparkApplicationList{}
+		Expect(c.List(ctx, runs)).To(Succeed())
+		Expect(runs.Items).To(HaveLen(1))
+		Expect(result).To(Equal(reconcile.Result{}))
+		Expect(c.Get(ctx, key, schedule)).To(Succeed())
+		Expect(schedule.Status.ScheduleState).To(Equal(v1beta2.ScheduleStateFailedValidation))
+		Expect(schedule.Status.LastRunName).To(Equal(run.Name))
+		Expect(schedule.Status.Reason).To(ContainSubstring("fs.s3a.secret.key"))
+		Expect(schedule.Status.Reason).NotTo(ContainSubstring("$DUMMY_SECRET"))
+	})
+})
+
 var _ = Describe("ScheduledSparkApplication history cleanup", func() {
 	DescribeTable("keeps pruning when a run is removed between listing and deletion", func(ctx SpecContext, removed string) {
 		schedule := &v1beta2.ScheduledSparkApplication{
