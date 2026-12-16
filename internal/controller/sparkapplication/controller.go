@@ -685,16 +685,20 @@ func (r *Reconciler) reconcileFailingSparkApplication(ctx context.Context, req c
 			}
 			app := old.DeepCopy()
 
-			if err := r.deleteUnrecordedWebUI(ctx, app); err != nil {
-				return err
-			}
-
 			if util.ShouldRetry(app) {
 				timeUntilNextRetryDue, err := util.TimeUntilNextRetryDue(app)
 				if err != nil {
 					return err
 				}
 				if timeUntilNextRetryDue <= 0 {
+					pending, err := r.deleteUnrecordedWebUI(ctx, app)
+					if err != nil {
+						return err
+					}
+					if pending {
+						result.RequeueAfter = time.Second
+						return nil
+					}
 					if err := r.deleteSparkResources(ctx, app); err != nil {
 						logger.Error(err, "failed to delete spark resources")
 						return err
@@ -1307,13 +1311,24 @@ func (r *Reconciler) deleteDriverPod(ctx context.Context, app *v1beta2.SparkAppl
 }
 
 // A Submitted pass can create UI resources but fail before saving their names.
-func (r *Reconciler) deleteUnrecordedWebUI(ctx context.Context, app *v1beta2.SparkApplication) error {
+func (r *Reconciler) deleteUnrecordedWebUI(ctx context.Context, app *v1beta2.SparkApplication) (bool, error) {
+	// The Service cache excludes older resources without the operator label.
+	var reader client.Reader = r.client
+	if r.manager != nil {
+		reader = r.manager.GetAPIReader()
+	}
+	pending := false
 	deleteOwned := func(name string, obj client.Object) error {
 		key := client.ObjectKey{Namespace: app.Namespace, Name: name}
-		if err := r.client.Get(ctx, key, obj); err != nil {
+		if err := reader.Get(ctx, key, obj); err != nil {
 			return client.IgnoreNotFound(err)
 		}
 		if !metav1.IsControlledBy(obj, app) {
+			return nil
+		}
+		// Only a subsequent read can confirm that finalizers have released the object.
+		pending = true
+		if obj.GetDeletionTimestamp() != nil {
 			return nil
 		}
 		return client.IgnoreNotFound(r.client.Delete(ctx, obj, client.Preconditions{UID: ptr.To(obj.GetUID())}))
@@ -1321,19 +1336,22 @@ func (r *Reconciler) deleteUnrecordedWebUI(ctx context.Context, app *v1beta2.Spa
 
 	if app.Status.DriverInfo.WebUIServiceName == "" {
 		if err := deleteOwned(util.GetDefaultUIServiceName(app), &corev1.Service{}); err != nil {
-			return err
+			return false, err
 		}
 	}
 	if app.Status.DriverInfo.WebUIIngressName == "" {
 		name := util.GetDefaultUIIngressName(app)
 		if util.IngressCapabilities.Has("networking.k8s.io/v1") {
-			return deleteOwned(name, &networkingv1.Ingress{})
-		}
-		if util.IngressCapabilities.Has("extensions/v1beta1") {
-			return deleteOwned(name, &extensionsv1beta1.Ingress{})
+			if err := deleteOwned(name, &networkingv1.Ingress{}); err != nil {
+				return false, err
+			}
+		} else if util.IngressCapabilities.Has("extensions/v1beta1") {
+			if err := deleteOwned(name, &extensionsv1beta1.Ingress{}); err != nil {
+				return false, err
+			}
 		}
 	}
-	return nil
+	return pending, nil
 }
 
 func (r *Reconciler) deleteWebUIService(ctx context.Context, app *v1beta2.SparkApplication) error {
@@ -1651,6 +1669,10 @@ func (r *Reconciler) cleanUpOnTermination(ctx context.Context, _, newApp *v1beta
 	// every reconcile of an already-terminal app and deleteDriverPDB is
 	// idempotent.
 	if err := r.deleteDriverPDB(ctx, newApp); err != nil {
+		return err
+	}
+	if newApp.Status.AppState.State == v1beta2.ApplicationStateFailed {
+		_, err := r.deleteUnrecordedWebUI(ctx, newApp)
 		return err
 	}
 	return nil
