@@ -27,10 +27,12 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	extensionsv1beta1 "k8s.io/api/extensions/v1beta1"
 	networkingv1 "k8s.io/api/networking/v1"
+	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/utils/ptr"
+	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
@@ -687,4 +689,62 @@ func TestDriverIngressAnnotationMutationPrevention(t *testing.T) {
 
 	_, defaultHasRewrite := defaultAnnotations["nginx.ingress.kubernetes.io/rewrite-target"]
 	assert.False(t, defaultHasRewrite, "Rewrite-target annotation leaked into default source map")
+}
+
+func TestFailingApplicationCleansUpUnrecordedWebUI(t *testing.T) {
+	previous := util.IngressCapabilities
+	t.Cleanup(func() { util.IngressCapabilities = previous })
+	s := runtime.NewScheme()
+	require.NoError(t, corev1.AddToScheme(s))
+	require.NoError(t, networkingv1.AddToScheme(s))
+	require.NoError(t, extensionsv1beta1.AddToScheme(s))
+	require.NoError(t, v1beta2.AddToScheme(s))
+
+	for _, tc := range []struct {
+		name    string
+		legacy  bool
+		foreign bool
+	}{
+		{name: "owned"},
+		{name: "legacy ingress", legacy: true},
+		{name: "previous application with the same name", foreign: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			app := &v1beta2.SparkApplication{ObjectMeta: metav1.ObjectMeta{
+				Name: "example", Namespace: "default", UID: "current",
+			}}
+			app.Status.AppState.State = v1beta2.ApplicationStateFailing
+			owner := util.GetOwnerReference(app)
+			if tc.foreign {
+				owner.UID = "previous"
+			}
+			svc := &corev1.Service{ObjectMeta: metav1.ObjectMeta{
+				Name: util.GetDefaultUIServiceName(app), Namespace: app.Namespace,
+				UID: "svc", OwnerReferences: []metav1.OwnerReference{owner},
+			}}
+			meta := metav1.ObjectMeta{
+				Name: util.GetDefaultUIIngressName(app), Namespace: app.Namespace,
+				UID: "ing", OwnerReferences: []metav1.OwnerReference{owner},
+			}
+			var ing client.Object = &networkingv1.Ingress{ObjectMeta: meta}
+			util.IngressCapabilities = util.Capabilities{"networking.k8s.io/v1": true}
+			if tc.legacy {
+				ing = &extensionsv1beta1.Ingress{ObjectMeta: meta}
+				util.IngressCapabilities = util.Capabilities{"extensions/v1beta1": true}
+			}
+
+			c := fake.NewClientBuilder().WithScheme(s).WithObjects(app, svc, ing).WithStatusSubresource(app).Build()
+			r := Reconciler{client: c}
+			_, err := r.reconcileFailingSparkApplication(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(app)})
+			require.NoError(t, err)
+			for _, obj := range []client.Object{svc, ing} {
+				err := c.Get(t.Context(), client.ObjectKeyFromObject(obj), obj)
+				if !tc.foreign {
+					assert.True(t, errors.IsNotFound(err), "%T: %v", obj, err)
+				} else {
+					assert.NoError(t, err)
+				}
+			}
+		})
+	}
 }

@@ -685,6 +685,10 @@ func (r *Reconciler) reconcileFailingSparkApplication(ctx context.Context, req c
 			}
 			app := old.DeepCopy()
 
+			if err := r.deleteUnrecordedWebUI(ctx, app); err != nil {
+				return err
+			}
+
 			if util.ShouldRetry(app) {
 				timeUntilNextRetryDue, err := util.TimeUntilNextRetryDue(app)
 				if err != nil {
@@ -1299,6 +1303,36 @@ func (r *Reconciler) deleteDriverPod(ctx context.Context, app *v1beta2.SparkAppl
 		return err
 	}
 
+	return nil
+}
+
+// A Submitted pass can create UI resources but fail before saving their names.
+func (r *Reconciler) deleteUnrecordedWebUI(ctx context.Context, app *v1beta2.SparkApplication) error {
+	deleteOwned := func(name string, obj client.Object) error {
+		key := client.ObjectKey{Namespace: app.Namespace, Name: name}
+		if err := r.client.Get(ctx, key, obj); err != nil {
+			return client.IgnoreNotFound(err)
+		}
+		if !metav1.IsControlledBy(obj, app) {
+			return nil
+		}
+		return client.IgnoreNotFound(r.client.Delete(ctx, obj, client.Preconditions{UID: ptr.To(obj.GetUID())}))
+	}
+
+	if app.Status.DriverInfo.WebUIServiceName == "" {
+		if err := deleteOwned(util.GetDefaultUIServiceName(app), &corev1.Service{}); err != nil {
+			return err
+		}
+	}
+	if app.Status.DriverInfo.WebUIIngressName == "" {
+		name := util.GetDefaultUIIngressName(app)
+		if util.IngressCapabilities.Has("networking.k8s.io/v1") {
+			return deleteOwned(name, &networkingv1.Ingress{})
+		}
+		if util.IngressCapabilities.Has("extensions/v1beta1") {
+			return deleteOwned(name, &extensionsv1beta1.Ingress{})
+		}
+	}
 	return nil
 }
 
