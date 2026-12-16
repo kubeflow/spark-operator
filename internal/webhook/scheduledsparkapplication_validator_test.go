@@ -22,6 +22,7 @@ import (
 	"testing"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/utils/ptr"
 
 	"github.com/kubeflow/spark-operator/v2/api/v1beta2"
 	"github.com/kubeflow/spark-operator/v2/pkg/common"
@@ -138,6 +139,35 @@ func TestScheduledSparkApplicationValidatorRejectsS3ACredentialReferences(t *tes
 		if err == nil || !strings.Contains(err.Error(), "fs.s3a.secret.key") {
 			t.Errorf("%s should reject the S3A credential reference: %v", name, err)
 		}
+	}
+}
+
+func TestScheduledSparkApplicationValidatorSuspendWithInvalidS3ACredentials(t *testing.T) {
+	validator := NewScheduledSparkApplicationValidator()
+	app := newScheduledSparkApplication()
+	app.Spec.Template.SparkConf = map[string]string{"spark.hadoop.fs.s3a.access.key": "$DUMMY_ACCESS"}
+	paused := app.DeepCopy()
+	paused.Spec.Suspend = ptr.To(true)
+	if _, err := validator.ValidateUpdate(t.Context(), app, paused); err != nil {
+		t.Errorf("suspend-only update rejected: %v", err)
+	}
+	if _, err := validator.ValidateCreate(t.Context(), paused); err == nil {
+		t.Error("creating a suspended schedule accepted invalid credentials")
+	}
+	if _, err := validator.ValidateUpdate(t.Context(), paused, app); err == nil {
+		t.Error("resume accepted invalid credentials")
+	}
+	changed := paused.DeepCopy()
+	changed.Spec.Template.SparkConf["spark.hadoop.fs.s3a.access.key"] = "$OTHER_ACCESS"
+	if _, err := validator.ValidateUpdate(t.Context(), app, changed); err == nil {
+		t.Error("suspending with a changed invalid template was allowed")
+	}
+
+	app.Spec.Template.SparkConf = map[string]string{common.SparkMaster: "local"}
+	paused = app.DeepCopy()
+	paused.Spec.Suspend = ptr.To(true)
+	if _, err := validator.ValidateUpdate(t.Context(), app, paused); err == nil {
+		t.Error("suspend-only update bypassed the denied Spark configuration keys")
 	}
 }
 

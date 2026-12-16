@@ -58,7 +58,7 @@ func (v *ScheduledSparkApplicationValidator) ValidateCreate(ctx context.Context,
 	if err := validateDeployMode(&app.Spec.Template, field.NewPath("spec", "template")); err != nil {
 		return nil, err
 	}
-	if err := v.validate(app); err != nil {
+	if err := v.validate(app, false); err != nil {
 		return nil, err
 	}
 	return nil, nil
@@ -86,7 +86,11 @@ func (v *ScheduledSparkApplicationValidator) ValidateUpdate(ctx context.Context,
 		return nil, err
 	}
 
-	if err := v.validate(newApp); err != nil {
+	// Allow pausing a stored schedule without first repairing its credentials.
+	pausedSpec := oldApp.Spec
+	pausedSpec.Suspend = newApp.Spec.Suspend
+	suspendOnly := pausedSpec.Suspend != nil && *pausedSpec.Suspend && equality.Semantic.DeepEqual(pausedSpec, newApp.Spec)
+	if err := v.validate(newApp, suspendOnly); err != nil {
 		return nil, err
 	}
 	return nil, nil
@@ -103,8 +107,13 @@ func (v *ScheduledSparkApplicationValidator) ValidateDelete(ctx context.Context,
 	return nil, nil
 }
 
-func (v *ScheduledSparkApplicationValidator) validate(app *v1beta2.ScheduledSparkApplication) error {
-	if err := validateSparkConf(app.Spec.Template.SparkConf, app.Spec.Template.HadoopConf, app.Namespace, false); err != nil {
+func (v *ScheduledSparkApplicationValidator) validate(app *v1beta2.ScheduledSparkApplication, suspendOnly bool) error {
+	template := &app.Spec.Template
+	if suspendOnly {
+		if err := validateSparkConfKeys(template.SparkConf, app.Namespace); err != nil {
+			return err
+		}
+	} else if err := validateSparkConf(template.SparkConf, template.HadoopConf, app.Namespace, false); err != nil {
 		return err
 	}
 	if err := validateConfigMaps(&app.Spec.Template, field.NewPath("spec", "template")); err != nil {

@@ -49,6 +49,13 @@ var deniedSparkConfKeys = map[string]string{
 }
 
 func validateSparkConf(sparkConf, hadoopConf map[string]string, namespace string, allowPrefixedHadoopKeys bool) error {
+	if err := validateSparkConfKeys(sparkConf, namespace); err != nil {
+		return err
+	}
+	return util.ValidateS3ACredentialReferences(sparkConf, hadoopConf, allowPrefixedHadoopKeys)
+}
+
+func validateSparkConfKeys(sparkConf map[string]string, namespace string) error {
 	for key, value := range sparkConf {
 		if msg, denied := deniedSparkConfKeys[key]; denied {
 			return &SparkConfKeyDeniedError{Key: key, Message: msg}
@@ -60,5 +67,5 @@ func validateSparkConf(sparkConf, hadoopConf map[string]string, namespace string
 			}
 		}
 	}
-	return util.ValidateS3ACredentialReferences(sparkConf, hadoopConf, allowPrefixedHadoopKeys)
+	return nil
 }
