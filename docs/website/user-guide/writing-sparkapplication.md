@@ -645,6 +645,9 @@ rewrite rule by default. Set the
 to use the configured path as a prefix. Configure any required prefix stripping
 in your Ingress controller.
 
+With `controller.uiIngress.enable: false`, the chart forwards only the rewrite
+opt-out to driver Ingresses. This does not create a Spark UI route.
+
 The chart's annotations are used when the corresponding application annotation
 map is empty. If the application sets any Ingress annotations, include the
 rewrite opt-out in that map. The expanded URL must have a valid Kubernetes

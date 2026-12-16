@@ -28,6 +28,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	extensionsv1beta1 "k8s.io/api/extensions/v1beta1"
 	networkingv1 "k8s.io/api/networking/v1"
+	policyv1 "k8s.io/api/policy/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -786,13 +787,16 @@ func (m webUIManager) GetAPIReader() client.Reader { return m.reader }
 
 func TestFailingApplicationWaitsForUnrecordedWebUI(t *testing.T) {
 	s := webUIScheme(t)
+	require.NoError(t, policyv1.AddToScheme(s))
 	for _, tc := range []struct {
-		name   string
-		obj    client.Object
-		hidden bool
-		legacy bool
+		name       string
+		obj        client.Object
+		hidden     bool
+		failLookup bool
+		legacy     bool
 	}{
 		{name: "service outside the cache", obj: &corev1.Service{}, hidden: true},
+		{name: "service lookup error", obj: &corev1.Service{}, failLookup: true},
 		{name: "service finalizer", obj: &corev1.Service{}},
 		{name: "ingress finalizer", obj: &networkingv1.Ingress{}},
 		{name: "legacy ingress finalizer", obj: &extensionsv1beta1.Ingress{}, legacy: true},
@@ -821,8 +825,10 @@ func TestFailingApplicationWaitsForUnrecordedWebUI(t *testing.T) {
 			if !tc.hidden {
 				obj.SetFinalizers([]string{"example.com/hold"})
 			}
-			c := fake.NewClientBuilder().WithScheme(s).WithObjects(app, obj).WithStatusSubresource(app).Build()
-			r := Reconciler{client: c}
+			driver := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: util.GetDriverPodName(app), Namespace: app.Namespace}}
+			pdb := &policyv1.PodDisruptionBudget{ObjectMeta: driver.ObjectMeta}
+			c := fake.NewClientBuilder().WithScheme(s).WithObjects(app, obj, driver, pdb).WithStatusSubresource(app).Build()
+			r := Reconciler{client: c, options: Options{EnableDriverPDB: true}}
 			if tc.hidden {
 				r.manager = webUIManager{reader: c}
 				r.client = interceptor.NewClient(c, interceptor.Funcs{
@@ -846,7 +852,25 @@ func TestFailingApplicationWaitsForUnrecordedWebUI(t *testing.T) {
 					require.Positive(t, result.RequeueAfter)
 				}
 			}
+			assertDriverDeleted := func() {
+				t.Helper()
+				require.True(t, errors.IsNotFound(c.Get(ctx, client.ObjectKeyFromObject(driver), driver)), "driver still exists")
+				require.True(t, errors.IsNotFound(c.Get(ctx, client.ObjectKeyFromObject(pdb), pdb)), "PDB still exists")
+			}
+			if tc.failLookup {
+				lookupErr := fmt.Errorf("service lookup failed")
+				r.manager = webUIManager{reader: interceptor.NewClient(c, interceptor.Funcs{
+					Get: func(context.Context, client.WithWatch, client.ObjectKey, client.Object, ...client.GetOption) error {
+						return lookupErr
+					},
+				})}
+				_, err := r.reconcileFailingSparkApplication(ctx, req)
+				require.ErrorIs(t, err, lookupErr)
+				assertDriverDeleted()
+				r.manager = nil
+			}
 			reconcile(v1beta2.ApplicationStateFailing)
+			assertDriverDeleted()
 			key := client.ObjectKeyFromObject(obj)
 			if !tc.hidden {
 				reconcile(v1beta2.ApplicationStateFailing)

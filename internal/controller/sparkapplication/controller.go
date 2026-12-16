@@ -691,6 +691,10 @@ func (r *Reconciler) reconcileFailingSparkApplication(ctx context.Context, req c
 					return err
 				}
 				if timeUntilNextRetryDue <= 0 {
+					if err := r.deleteSparkResources(ctx, app); err != nil {
+						logger.Error(err, "failed to delete spark resources")
+						return err
+					}
 					pending, err := r.deleteUnrecordedWebUI(ctx, app)
 					if err != nil {
 						return err
@@ -698,10 +702,6 @@ func (r *Reconciler) reconcileFailingSparkApplication(ctx context.Context, req c
 					if pending {
 						result.RequeueAfter = time.Second
 						return nil
-					}
-					if err := r.deleteSparkResources(ctx, app); err != nil {
-						logger.Error(err, "failed to delete spark resources")
-						return err
 					}
 					r.resetSparkApplicationStatus(app)
 					app.Status.AppState.State = v1beta2.ApplicationStatePendingRerun
