@@ -38,6 +38,7 @@ func ValidateS3ACredentialReferences(sparkConf, hadoopConf map[string]string, al
 		{name: "sparkConf", values: sparkConf, requirePrefix: true, allowPrefix: true},
 		{name: "hadoopConf", values: hadoopConf, allowPrefix: allowPrefixedHadoopKeys},
 	} {
+		var firstInvalid string
 		for key, value := range conf.values {
 			hadoopKey, prefixed := strings.CutPrefix(key, common.SparkHadoopPropertiesPrefix)
 			if conf.requirePrefix && !prefixed {
@@ -47,12 +48,17 @@ func ValidateS3ACredentialReferences(sparkConf, hadoopConf map[string]string, al
 				hadoopKey = key
 			}
 			if isS3ACredentialKey(hadoopKey) && shellVariableReference.MatchString(strings.TrimSpace(value)) {
-				return fmt.Errorf(
-					"%s key %q uses shell variable syntax; use a Hadoop environment reference (${env.VAR}) or an S3A credentials provider",
-					conf.name,
-					key,
-				)
+				if firstInvalid == "" || key < firstInvalid {
+					firstInvalid = key
+				}
 			}
+		}
+		if firstInvalid != "" {
+			return fmt.Errorf(
+				"%s key %q uses shell variable syntax; use a Hadoop environment reference (${env.VAR}) or an S3A credentials provider",
+				conf.name,
+				firstInvalid,
+			)
 		}
 	}
 	return nil

@@ -54,8 +54,11 @@ func TestReconcileReportsInvalidS3ACredentialsWhenRecreatingServerPod(t *testing
 	conn := &v1alpha1.SparkConnect{
 		ObjectMeta: metav1.ObjectMeta{Name: "example", Namespace: "default", Generation: 2},
 		Spec: v1alpha1.SparkConnectSpec{
-			Image:      ptr.To("spark:example"),
-			HadoopConf: map[string]string{"fs.s3a.secret.key": "$DUMMY_SECRET"},
+			Image: ptr.To("spark:example"),
+			HadoopConf: map[string]string{
+				"fs.s3a.secret.key": "$DUMMY_SECRET",
+				"fs.s3a.access.key": "$DUMMY_ACCESS",
+			},
 		},
 		Status: v1alpha1.SparkConnectStatus{
 			State: v1alpha1.SparkConnectStateReady,
@@ -68,7 +71,7 @@ func TestReconcileReportsInvalidS3ACredentialsWhenRecreatingServerPod(t *testing
 	r := &Reconciler{client: kubeClient, scheme: s}
 	key := client.ObjectKeyFromObject(conn)
 	_, err := r.Reconcile(t.Context(), reconcile.Request{NamespacedName: key})
-	require.ErrorContains(t, err, "fs.s3a.secret.key")
+	require.ErrorContains(t, err, "fs.s3a.access.key")
 	require.NotContains(t, err.Error(), "$DUMMY_SECRET")
 	require.NoError(t, kubeClient.Get(t.Context(), key, conn))
 	require.Equal(t, v1alpha1.SparkConnectStateNotReady, conn.Status.State)
@@ -77,12 +80,13 @@ func TestReconcileReportsInvalidS3ACredentialsWhenRecreatingServerPod(t *testing
 	require.Equal(t, metav1.ConditionFalse, condition.Status)
 	require.Equal(t, "InvalidS3ACredentialReference", condition.Reason)
 	require.Equal(t, conn.Generation, condition.ObservedGeneration)
-	require.Contains(t, condition.Message, "fs.s3a.secret.key")
+	require.Contains(t, condition.Message, "fs.s3a.access.key")
 	require.NotContains(t, condition.Message, "$DUMMY_SECRET")
+	require.NotContains(t, condition.Message, "$DUMMY_ACCESS")
 
 	resourceVersion := conn.ResourceVersion
 	_, err = r.Reconcile(t.Context(), reconcile.Request{NamespacedName: key})
-	require.ErrorContains(t, err, "fs.s3a.secret.key")
+	require.ErrorContains(t, err, "fs.s3a.access.key")
 	require.NoError(t, kubeClient.Get(t.Context(), key, conn))
 	require.Equal(t, resourceVersion, conn.ResourceVersion)
 }
