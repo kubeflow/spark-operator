@@ -17,6 +17,7 @@ limitations under the License.
 package sparkapplication
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"os"
@@ -691,11 +692,7 @@ func (r *Reconciler) reconcileFailingSparkApplication(ctx context.Context, req c
 					return err
 				}
 				if timeUntilNextRetryDue <= 0 {
-					if err := r.deleteSparkResources(ctx, app); err != nil {
-						logger.Error(err, "failed to delete spark resources")
-						return err
-					}
-					pending, err := r.deleteUnrecordedWebUI(ctx, app)
+					pending, err := r.deleteFailedRunResources(ctx, app)
 					if err != nil {
 						return err
 					}
@@ -1310,48 +1307,68 @@ func (r *Reconciler) deleteDriverPod(ctx context.Context, app *v1beta2.SparkAppl
 	return nil
 }
 
-// A Submitted pass can create UI resources but fail before saving their names.
-func (r *Reconciler) deleteUnrecordedWebUI(ctx context.Context, app *v1beta2.SparkApplication) (bool, error) {
-	// The Service cache excludes older resources without the operator label.
+// deleteFailedRunResources reports whether a retry must wait for UI deletion.
+func (r *Reconciler) deleteFailedRunResources(ctx context.Context, app *v1beta2.SparkApplication) (bool, error) {
+	// A filtered or stale cache may miss an object or still show its previous owner.
 	var reader client.Reader = r.client
 	if r.manager != nil {
 		reader = r.manager.GetAPIReader()
 	}
-	pending := false
-	deleteOwned := func(name string, obj client.Object) error {
+	deleteOwned := func(name string, obj client.Object) (bool, error) {
 		key := client.ObjectKey{Namespace: app.Namespace, Name: name}
 		if err := reader.Get(ctx, key, obj); err != nil {
-			return client.IgnoreNotFound(err)
+			return false, client.IgnoreNotFound(err)
 		}
 		if !metav1.IsControlledBy(obj, app) {
-			return nil
+			return false, nil
 		}
-		// Only a subsequent read can confirm that finalizers have released the object.
-		pending = true
 		if obj.GetDeletionTimestamp() != nil {
-			return nil
+			return true, nil
 		}
-		return client.IgnoreNotFound(r.client.Delete(ctx, obj, client.Preconditions{UID: ptr.To(obj.GetUID())}))
+		err := r.client.Delete(ctx, obj, client.Preconditions{UID: ptr.To(obj.GetUID())})
+		return true, client.IgnoreNotFound(err)
 	}
 
-	if app.Status.DriverInfo.WebUIServiceName == "" {
-		if err := deleteOwned(util.GetDefaultUIServiceName(app), &corev1.Service{}); err != nil {
+	retrying := app.Status.AppState.State == v1beta2.ApplicationStateFailing
+	info := app.Status.DriverInfo
+	if retrying {
+		if r.options.EnableDriverPDB {
+			if _, err := deleteOwned(util.GetDriverPodName(app), &policyv1.PodDisruptionBudget{}); err != nil {
+				return false, err
+			}
+		}
+		podName := cmp.Or(info.PodName, util.GetDriverPodName(app))
+		if _, err := deleteOwned(podName, &corev1.Pod{}); err != nil {
 			return false, err
 		}
 	}
-	if app.Status.DriverInfo.WebUIIngressName == "" {
-		name := util.GetDefaultUIIngressName(app)
-		if util.IngressCapabilities.Has("networking.k8s.io/v1") {
-			if err := deleteOwned(name, &networkingv1.Ingress{}); err != nil {
-				return false, err
-			}
-		} else if util.IngressCapabilities.Has("extensions/v1beta1") {
-			if err := deleteOwned(name, &extensionsv1beta1.Ingress{}); err != nil {
-				return false, err
-			}
+
+	// Terminal runs keep recorded UI resources. Retries must also retire those
+	// created before a Submitted pass could save their names.
+	var pending bool
+	if retrying || info.WebUIServiceName == "" {
+		name := cmp.Or(info.WebUIServiceName, util.GetDefaultUIServiceName(app))
+		var err error
+		pending, err = deleteOwned(name, &corev1.Service{})
+		if err != nil {
+			return false, err
 		}
 	}
-	return pending, nil
+	if !retrying && info.WebUIIngressName != "" {
+		return pending, nil
+	}
+	var ingress client.Object
+	switch {
+	case util.IngressCapabilities.Has("networking.k8s.io/v1"):
+		ingress = &networkingv1.Ingress{}
+	case util.IngressCapabilities.Has("extensions/v1beta1"):
+		ingress = &extensionsv1beta1.Ingress{}
+	default:
+		return pending, nil
+	}
+	name := cmp.Or(info.WebUIIngressName, util.GetDefaultUIIngressName(app))
+	found, err := deleteOwned(name, ingress)
+	return pending || found, err
 }
 
 func (r *Reconciler) deleteWebUIService(ctx context.Context, app *v1beta2.SparkApplication) error {
@@ -1672,7 +1689,7 @@ func (r *Reconciler) cleanUpOnTermination(ctx context.Context, _, newApp *v1beta
 		return err
 	}
 	if newApp.Status.AppState.State == v1beta2.ApplicationStateFailed {
-		_, err := r.deleteUnrecordedWebUI(ctx, newApp)
+		_, err := r.deleteFailedRunResources(ctx, newApp)
 		return err
 	}
 	return nil

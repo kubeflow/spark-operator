@@ -1580,6 +1580,7 @@ var _ = Describe("SparkApplication Controller", func() {
 
 			By("Creating a driver pod with Failed phase")
 			driver := createDriverPod(appName, appNamespace)
+			driver.OwnerReferences = []metav1.OwnerReference{util.GetOwnerReference(app)}
 			Expect(k8sClient.Create(ctx, driver)).Should(Succeed())
 			driver.Status.Phase = corev1.PodFailed
 			Expect(k8sClient.Status().Update(ctx, driver)).Should(Succeed())
@@ -1635,6 +1636,34 @@ var _ = Describe("SparkApplication Controller", func() {
 				},
 			}
 			Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, executor))).Should(Succeed())
+		})
+
+		It("preserves a driver replacement created between the ownership check and deletion", func() {
+			base, err := client.NewWithWatch(cfg, client.Options{Scheme: k8sClient.Scheme()})
+			Expect(err).NotTo(HaveOccurred())
+			replacement := createDriverPod(appName, appNamespace)
+			var conflict bool
+			racingClient := interceptor.NewClient(base, interceptor.Funcs{
+				Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+					if _, ok := obj.(*corev1.Pod); ok && replacement.UID == "" {
+						Expect(c.Delete(ctx, obj, client.GracePeriodSeconds(0))).To(Succeed())
+						Expect(c.Create(ctx, replacement)).To(Succeed())
+						err := c.Delete(ctx, obj, opts...)
+						conflict = errors.IsConflict(err)
+						return err
+					}
+					return c.Delete(ctx, obj, opts...)
+				},
+			})
+			r := sparkapplication.NewReconciler(nil, k8sClient.Scheme(), racingClient, events.NewFakeRecorder(3), nil,
+				&sparkapplication.SparkSubmitter{}, sparkapplication.Options{Namespaces: []string{appNamespace}})
+			_, err = r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(conflict).To(BeTrue())
+			current := &corev1.Pod{}
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(replacement), current)).To(Succeed())
+			Expect(current.UID).To(Equal(replacement.UID))
+			Expect(current.DeletionTimestamp).To(BeNil())
 		})
 
 		It("Should reset SparkApplication status when transitioning to PendingRerun", func() {

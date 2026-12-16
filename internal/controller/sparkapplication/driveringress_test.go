@@ -32,6 +32,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -825,8 +826,12 @@ func TestFailingApplicationWaitsForUnrecordedWebUI(t *testing.T) {
 			if !tc.hidden {
 				obj.SetFinalizers([]string{"example.com/hold"})
 			}
-			driver := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: util.GetDriverPodName(app), Namespace: app.Namespace}}
+			driver := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{
+				Name: util.GetDriverPodName(app), Namespace: app.Namespace,
+				UID: "driver", OwnerReferences: []metav1.OwnerReference{util.GetOwnerReference(app)},
+			}}
 			pdb := &policyv1.PodDisruptionBudget{ObjectMeta: driver.ObjectMeta}
+			pdb.UID = "budget"
 			c := fake.NewClientBuilder().WithScheme(s).WithObjects(app, obj, driver, pdb).WithStatusSubresource(app).Build()
 			r := Reconciler{client: c, options: Options{EnableDriverPDB: true}}
 			if tc.hidden {
@@ -860,8 +865,11 @@ func TestFailingApplicationWaitsForUnrecordedWebUI(t *testing.T) {
 			if tc.failLookup {
 				lookupErr := fmt.Errorf("service lookup failed")
 				r.manager = webUIManager{reader: interceptor.NewClient(c, interceptor.Funcs{
-					Get: func(context.Context, client.WithWatch, client.ObjectKey, client.Object, ...client.GetOption) error {
-						return lookupErr
+					Get: func(ctx context.Context, cl client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+						if _, ok := obj.(*corev1.Service); ok {
+							return lookupErr
+						}
+						return cl.Get(ctx, key, obj, opts...)
 					},
 				})}
 				_, err := r.reconcileFailingSparkApplication(ctx, req)
@@ -881,6 +889,82 @@ func TestFailingApplicationWaitsForUnrecordedWebUI(t *testing.T) {
 			}
 			require.True(t, errors.IsNotFound(c.Get(ctx, key, obj)))
 			reconcile(v1beta2.ApplicationStatePendingRerun)
+		})
+	}
+}
+
+func TestRetryPreservesReplacementsWhileUIIsTerminating(t *testing.T) {
+	s := webUIScheme(t)
+	require.NoError(t, policyv1.AddToScheme(s))
+	util.IngressCapabilities = util.Capabilities{"networking.k8s.io/v1": true}
+	for _, holdService := range []bool{true, false} {
+		t.Run(fmt.Sprintf("holdService=%t", holdService), func(t *testing.T) {
+			ctx := t.Context()
+			app := &v1beta2.SparkApplication{ObjectMeta: metav1.ObjectMeta{Name: "example", Namespace: "default", UID: "current"}}
+			app.Spec.RestartPolicy.Type = v1beta2.RestartPolicyAlways
+			app.Status.AppState.State = v1beta2.ApplicationStateFailing
+			app.Status.SubmissionAttempts = 1
+			app.Status.LastSubmissionAttemptTime = metav1.NewTime(time.Now().Add(-time.Hour))
+			app.Status.DriverInfo.PodName = "recorded-driver"
+			owned := func(name, uid string) metav1.ObjectMeta {
+				return metav1.ObjectMeta{
+					Name: name, Namespace: app.Namespace, UID: types.UID(uid),
+					OwnerReferences: []metav1.OwnerReference{util.GetOwnerReference(app)},
+				}
+			}
+			driver := &corev1.Pod{ObjectMeta: owned(app.Status.DriverInfo.PodName, "pod")}
+			pdb := &policyv1.PodDisruptionBudget{ObjectMeta: owned(util.GetDriverPodName(app), "pdb")}
+			svc := &corev1.Service{ObjectMeta: owned(util.GetDefaultUIServiceName(app), "service")}
+			ing := &networkingv1.Ingress{ObjectMeta: owned(util.GetDefaultUIIngressName(app), "ingress")}
+			var held, recorded client.Object = svc, ing
+			if holdService {
+				app.Status.DriverInfo.WebUIIngressName = ing.Name
+			} else {
+				held, recorded = ing, svc
+				app.Status.DriverInfo.WebUIServiceName = svc.Name
+			}
+			held.SetFinalizers([]string{"example.com/hold"})
+			c := fake.NewClientBuilder().WithScheme(s).WithObjects(app, driver, pdb, svc, ing).WithStatusSubresource(app).Build()
+			stale := fake.NewClientBuilder().WithScheme(s).WithObjects(driver, pdb, svc, ing).Build()
+			cachedClient := interceptor.NewClient(c, interceptor.Funcs{
+				Get: func(ctx context.Context, cl client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+					if _, ok := obj.(*v1beta2.SparkApplication); ok {
+						return cl.Get(ctx, key, obj, opts...)
+					}
+					return stale.Get(ctx, key, obj, opts...)
+				},
+				Delete: func(ctx context.Context, cl client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+					options := (&client.DeleteOptions{}).ApplyOptions(opts)
+					if assert.NotNil(t, options.Preconditions) {
+						assert.Equal(t, ptr.To(obj.GetUID()), options.Preconditions.UID)
+					}
+					return cl.Delete(ctx, obj, opts...)
+				},
+			})
+			r := Reconciler{client: cachedClient, manager: webUIManager{reader: c}, options: Options{EnableDriverPDB: true}}
+			req := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(app)}
+			waitForUI := func() {
+				t.Helper()
+				result, err := r.reconcileFailingSparkApplication(ctx, req)
+				require.NoError(t, err)
+				require.Positive(t, result.RequeueAfter)
+			}
+			waitForUI()
+			objects := []client.Object{driver, pdb, recorded}
+			for _, obj := range objects {
+				require.True(t, errors.IsNotFound(c.Get(ctx, client.ObjectKeyFromObject(obj), obj)))
+				obj.SetResourceVersion("")
+				obj.SetUID("replacement-" + obj.GetUID())
+				obj.SetOwnerReferences(nil)
+				require.NoError(t, c.Create(ctx, obj))
+			}
+			waitForUI()
+			for _, obj := range objects {
+				uid := obj.GetUID()
+				if assert.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(obj), obj)) {
+					assert.Equal(t, uid, obj.GetUID())
+				}
+			}
 		})
 	}
 }
