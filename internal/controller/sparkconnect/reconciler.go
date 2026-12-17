@@ -283,11 +283,7 @@ func (r *Reconciler) markServerPodCreationFailed(ctx context.Context, old, conn 
 		Message:            "Could not create the server pod. See events and controller logs.",
 		ObservedGeneration: conn.Generation,
 	})
-	if equality.Semantic.DeepEqual(old.Status, conn.Status) {
-		return nil
-	}
-	conn.Status.LastUpdateTime = metav1.Now()
-	return r.client.Status().Update(ctx, conn)
+	return r.persistSparkConnectStatus(ctx, old, conn)
 }
 
 func (r *Reconciler) recordResourceFailure(conn *v1alpha1.SparkConnect, reason, kind, name string, err error) {
@@ -676,11 +672,14 @@ func (r *Reconciler) mutateServerService(_ context.Context, conn *v1alpha1.Spark
 
 // updateSparkConnectStatus updates the status of the SparkConnect resource.
 func (r *Reconciler) updateSparkConnectStatus(ctx context.Context, old *v1alpha1.SparkConnect, conn *v1alpha1.SparkConnect) error {
-	logger := log.FromContext(ctx)
 	if err := r.updateExecutorStatus(ctx, conn); err != nil {
 		return fmt.Errorf("failed to update status: %v", err)
 	}
 
+	return r.persistSparkConnectStatus(ctx, old, conn)
+}
+
+func (r *Reconciler) persistSparkConnectStatus(ctx context.Context, old, conn *v1alpha1.SparkConnect) error {
 	// Skip updating if the status is not changed.
 	if equality.Semantic.DeepEqual(old.Status, conn.Status) {
 		return nil
@@ -695,10 +694,10 @@ func (r *Reconciler) updateSparkConnectStatus(ctx context.Context, old *v1alpha1
 		case v1alpha1.SparkConnectStateReady:
 			r.recorder.Eventf(conn, nil, corev1.EventTypeNormal, "ServerPodReady", "Reconcile", "Server pod %s is ready", conn.Status.Server.PodName)
 		case v1alpha1.SparkConnectStateNotReady:
-			r.recorder.Eventf(conn, nil, corev1.EventTypeNormal, "ServerPodNotReady", "Reconcile", "Server pod %s is not ready", conn.Status.Server.PodName)
+			r.recorder.Eventf(conn, nil, corev1.EventTypeNormal, "ServerPodNotReady", "Reconcile", "Server pod %s is not ready", GetServerPodName(conn))
 		}
 	}
-	logger.Info("Updated SparkConnect", "state", conn.Status.State, "executors", conn.Status.Executors)
+	log.FromContext(ctx).Info("Updated SparkConnect", "state", conn.Status.State, "executors", conn.Status.Executors)
 
 	return nil
 }
