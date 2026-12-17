@@ -1197,8 +1197,8 @@ func buildDriverPodTemplate(app *v1beta2.SparkApplication) *corev1.PodTemplateSp
 	}) {
 		template.OwnerReferences = append(template.OwnerReferences, ownerReference)
 	}
-	if template.Spec.SchedulerName == "" {
-		template.Spec.SchedulerName = util.GetDriverSchedulerName(app)
+	if schedulerName := util.GetDriverSchedulerName(app); schedulerName != "" {
+		template.Spec.SchedulerName = schedulerName
 	}
 	return template
 }
@@ -1219,14 +1219,15 @@ func buildExecutorPodTemplate(app *v1beta2.SparkApplication) *corev1.PodTemplate
 		template = template.DeepCopy()
 	}
 
+	if schedulerName := util.GetExecutorSchedulerName(app); schedulerName != "" {
+		template.Spec.SchedulerName = schedulerName
+	}
+
 	// Executor pods are controlled by the driver pod (Spark sets the controller
 	// reference itself). Do not add the SparkApplication as an additional owner:
 	// Kubernetes garbage collection only removes a dependent once all of its
 	// owners are gone, so a second owner would keep executor pods alive after
 	// the driver pod is deleted (e.g. on suspend).
-	if template.Spec.SchedulerName == "" {
-		template.Spec.SchedulerName = util.GetExecutorSchedulerName(app)
-	}
 	return template
 }
 

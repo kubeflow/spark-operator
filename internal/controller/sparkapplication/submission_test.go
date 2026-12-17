@@ -567,10 +567,33 @@ func TestDriverPodTemplateContents(t *testing.T) {
 				},
 			},
 		},
-		"scheduler name in the pod template is kept": {
+		"batch scheduler replaces the scheduler name in the pod template": {
 			app: &v1beta2.SparkApplication{
 				Spec: v1beta2.SparkApplicationSpec{
 					BatchScheduler: ptr.To("volcano"),
+					Driver: v1beta2.DriverSpec{
+						SparkPodSpec: v1beta2.SparkPodSpec{
+							Template: &corev1.PodTemplateSpec{
+								Spec: corev1.PodSpec{
+									SchedulerName: "template-scheduler",
+								},
+							},
+						},
+					},
+				},
+			},
+			expectedTemplate: corev1.PodTemplateSpec{
+				ObjectMeta: metav1.ObjectMeta{
+					OwnerReferences: []metav1.OwnerReference{appOwnerReference},
+				},
+				Spec: corev1.PodSpec{
+					SchedulerName: "volcano",
+				},
+			},
+		},
+		"scheduler name in the pod template is kept without a batch scheduler": {
+			app: &v1beta2.SparkApplication{
+				Spec: v1beta2.SparkApplicationSpec{
 					Driver: v1beta2.DriverSpec{
 						SparkPodSpec: v1beta2.SparkPodSpec{
 							Template: &corev1.PodTemplateSpec{
@@ -733,10 +756,30 @@ func TestExecutorPodTemplateContents(t *testing.T) {
 				},
 			},
 		},
-		"scheduler name in the pod template is kept": {
+		"batch scheduler replaces the scheduler name in the pod template": {
 			app: &v1beta2.SparkApplication{
 				Spec: v1beta2.SparkApplicationSpec{
 					BatchScheduler: ptr.To("volcano"),
+					Executor: v1beta2.ExecutorSpec{
+						SparkPodSpec: v1beta2.SparkPodSpec{
+							Template: &corev1.PodTemplateSpec{
+								Spec: corev1.PodSpec{
+									SchedulerName: "template-scheduler",
+								},
+							},
+						},
+					},
+				},
+			},
+			expectedTemplate: corev1.PodTemplateSpec{
+				Spec: corev1.PodSpec{
+					SchedulerName: "volcano",
+				},
+			},
+		},
+		"scheduler name in the pod template is kept without a batch scheduler": {
+			app: &v1beta2.SparkApplication{
+				Spec: v1beta2.SparkApplicationSpec{
 					Executor: v1beta2.ExecutorSpec{
 						SparkPodSpec: v1beta2.SparkPodSpec{
 							Template: &corev1.PodTemplateSpec{
