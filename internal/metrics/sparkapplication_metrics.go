@@ -339,6 +339,7 @@ func (m *SparkApplicationMetrics) observeSuccessExecutionTimeSeconds(app *v1beta
 	observer, err := m.successExecutionTimeSeconds.GetMetricWith(labels)
 	if err != nil {
 		logger.Error(err, "Failed to collect metric for SparkApplication", "name", app.Name, "namespace", app.Namespace, "metric", common.MetricSparkApplicationSuccessExecutionTimeSeconds, "labels", labels)
+		return
 	}
 
 	if app.Status.LastSubmissionAttemptTime.IsZero() || app.Status.TerminationTime.IsZero() {
@@ -356,6 +357,7 @@ func (m *SparkApplicationMetrics) observeFailureExecutionTimeSeconds(app *v1beta
 	observer, err := m.failureExecutionTimeSeconds.GetMetricWith(labels)
 	if err != nil {
 		logger.Error(err, "Failed to collect metric for SparkApplication", "name", app.Name, "namespace", app.Namespace, "metric", common.MetricSparkApplicationFailureExecutionTimeSeconds, "labels", labels)
+		return
 	}
 
 	if app.Status.LastSubmissionAttemptTime.IsZero() || app.Status.TerminationTime.IsZero() {
