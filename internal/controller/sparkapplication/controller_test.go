@@ -514,7 +514,7 @@ var _ = Describe("SparkApplication Controller", func() {
 			Expect(app.Status.AppState.State).To(Equal(v1beta2.ApplicationStateSubmitted))
 		})
 
-		It("Should fail a SparkApplication when driver pod not found outside the grace period", func() {
+		It("Should fail a SparkApplication with UI ingress when the driver pod is missing outside the grace period", func() {
 			By("Reconciling the created test SparkApplication")
 			recorder := events.NewFakeRecorder(3)
 			reconciler := sparkapplication.NewReconciler(
@@ -524,7 +524,13 @@ var _ = Describe("SparkApplication Controller", func() {
 				recorder,
 				nil,
 				&sparkapplication.SparkSubmitter{},
-				sparkapplication.Options{Namespaces: []string{appNamespace}, DriverPodCreationGracePeriod: 0 * time.Second},
+				sparkapplication.Options{
+					Namespaces:                   []string{appNamespace},
+					DriverPodCreationGracePeriod: 0,
+					EnableUIService:              true,
+					IngressURLFormat:             "https://spark.example.com/spark/{{$appId}}/ui",
+					IngressAnnotations:           map[string]string{"sparkoperator.k8s.io/disable-ingress-nginx-rewrite": "true"},
+				},
 			)
 			result, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 			Expect(err).NotTo(HaveOccurred())
@@ -533,6 +539,8 @@ var _ = Describe("SparkApplication Controller", func() {
 			app := &v1beta2.SparkApplication{}
 			Expect(k8sClient.Get(ctx, key, app)).To(Succeed())
 			Expect(app.Status.AppState.State).To(Equal(v1beta2.ApplicationStateFailing))
+			Expect(app.Status.DriverInfo.WebUIServiceName).To(BeEmpty())
+			Expect(app.Status.DriverInfo.WebUIIngressName).To(BeEmpty())
 			Expect(recorder.Events).To(Receive(Equal("Warning SparkDriverNotFound Driver pod non-existent-driver not found after grace period 0s, marking application as Failing")))
 		})
 	})
@@ -1574,6 +1582,7 @@ var _ = Describe("SparkApplication Controller", func() {
 
 			By("Creating a driver pod with Failed phase")
 			driver := createDriverPod(appName, appNamespace)
+			driver.OwnerReferences = []metav1.OwnerReference{util.GetOwnerReference(app)}
 			Expect(k8sClient.Create(ctx, driver)).Should(Succeed())
 			driver.Status.Phase = corev1.PodFailed
 			Expect(k8sClient.Status().Update(ctx, driver)).Should(Succeed())
@@ -1629,6 +1638,34 @@ var _ = Describe("SparkApplication Controller", func() {
 				},
 			}
 			Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, executor))).Should(Succeed())
+		})
+
+		It("preserves a driver replacement created between the ownership check and deletion", func() {
+			base, err := client.NewWithWatch(cfg, client.Options{Scheme: k8sClient.Scheme()})
+			Expect(err).NotTo(HaveOccurred())
+			replacement := createDriverPod(appName, appNamespace)
+			var conflict bool
+			racingClient := interceptor.NewClient(base, interceptor.Funcs{
+				Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+					if _, ok := obj.(*corev1.Pod); ok && replacement.UID == "" {
+						Expect(c.Delete(ctx, obj, client.GracePeriodSeconds(0))).To(Succeed())
+						Expect(c.Create(ctx, replacement)).To(Succeed())
+						err := c.Delete(ctx, obj, opts...)
+						conflict = errors.IsConflict(err)
+						return err
+					}
+					return c.Delete(ctx, obj, opts...)
+				},
+			})
+			r := sparkapplication.NewReconciler(nil, k8sClient.Scheme(), racingClient, events.NewFakeRecorder(3), nil,
+				&sparkapplication.SparkSubmitter{}, sparkapplication.Options{Namespaces: []string{appNamespace}})
+			_, err = r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(conflict).To(BeTrue())
+			current := &corev1.Pod{}
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(replacement), current)).To(Succeed())
+			Expect(current.UID).To(Equal(replacement.UID))
+			Expect(current.DeletionTimestamp).To(BeNil())
 		})
 
 		It("Should reset SparkApplication status when transitioning to PendingRerun", func() {
