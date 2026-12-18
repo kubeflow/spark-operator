@@ -38,6 +38,15 @@ func TestSparkConnectValidatorValidateCreate_Success(t *testing.T) {
 	}
 }
 
+func TestSparkConnectValidatorPrefixedHadoopCredentialKey(t *testing.T) {
+	validator := newTestSparkConnectValidator(t)
+	conn := newSparkConnect()
+	conn.Spec.HadoopConf = map[string]string{"spark.hadoop.fs.s3a.secret.key": "$DUMMY_SECRET\n"}
+	if _, err := validator.ValidateCreate(t.Context(), conn); err == nil || !strings.Contains(err.Error(), "uses shell variable syntax") {
+		t.Fatalf("expected rejection of the reference under the effective key, got %v", err)
+	}
+}
+
 func TestSparkConnectValidatorValidateCreate_SparkVersionRequired(t *testing.T) {
 	validator := newTestSparkConnectValidator(t)
 
