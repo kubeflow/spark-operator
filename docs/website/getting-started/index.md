@@ -248,13 +248,16 @@ If enabled, the operator generates the following metrics:
 | ------------- | ------------- |
 | `spark_application_count`  | Total number of SparkApplication handled by the Operator.|
 | `spark_application_submit_count`  | Total number of SparkApplication spark-submitted by the Operator.|
+| `spark_application_failed_submission_count` | Total number of SparkApplication which failed to be spark-submitted. |
 | `spark_application_success_count` | Total number of SparkApplication which completed successfully.|
 | `spark_application_failure_count` | Total number of SparkApplication which failed to complete. |
 | `spark_application_running_count` | Total number of SparkApplication which are currently running.|
 | `spark_application_success_execution_time_seconds` | Execution time for applications which succeeded.|
 | `spark_application_failure_execution_time_seconds` | Execution time for applications which failed. |
+| `spark_application_submit_latency_seconds` | Submit latency of SparkApplication, from creation to submitted state, as type of [Prometheus Summary](https://prometheus.io/docs/concepts/metric_types/#summary). |
+| `spark_application_submit_latency_seconds_histogram` | Submit latency of SparkApplication, from creation to submitted state, as type of [Prometheus Histogram](https://prometheus.io/docs/concepts/metric_types/#histogram). |
 | `spark_application_start_latency_seconds` | Start latency of SparkApplication as type of [Prometheus Summary](https://prometheus.io/docs/concepts/metric_types/#summary). |
-| `spark_application_start_latency_seconds` | Start latency of SparkApplication as type of [Prometheus Histogram](https://prometheus.io/docs/concepts/metric_types/#histogram). |
+| `spark_application_start_latency_seconds_histogram` | Start latency of SparkApplication as type of [Prometheus Histogram](https://prometheus.io/docs/concepts/metric_types/#histogram). |
 | `spark_executor_success_count` | Total number of Spark Executors which completed successfully. |
 | `spark_executor_failure_count` | Total number of Spark Executors which failed. |
 | `spark_executor_running_count` | Total number of Spark Executors which are currently running. |
