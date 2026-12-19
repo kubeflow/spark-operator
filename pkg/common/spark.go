@@ -16,6 +16,26 @@ limitations under the License.
 
 package common
 
+import "regexp"
+
+// ByteStringSuffixes maps Java/Spark memory suffix strings to their byte multipliers.
+var ByteStringSuffixes = map[string]int64{
+	"b":  1,
+	"kb": 1 << 10,
+	"k":  1 << 10,
+	"mb": 1 << 20,
+	"m":  1 << 20,
+	"gb": 1 << 30,
+	"g":  1 << 30,
+	"tb": 1 << 40,
+	"t":  1 << 40,
+	"pb": 1 << 50,
+	"p":  1 << 50,
+}
+
+// ByteStringPattern matches an optional numeric part followed by an optional suffix.
+var ByteStringPattern = regexp.MustCompile(`^([0-9]+)([a-z]+)?$`)
+
 // Spark environment variables.
 const (
 	EnvSparkHome = "SPARK_HOME"
@@ -54,6 +74,10 @@ const (
 	SparkResourcesDiscoveryPlugin = "spark.resources.discoveryPlugin"
 
 	SparkExecutorMemoryOverhead = "spark.executor.memoryOverhead"
+
+	SparkDriverMinMemoryOverhead = "spark.driver.minMemoryOverhead"
+
+	SparkExecutorMinMemoryOverhead = "spark.executor.minMemoryOverhead"
 
 	SparkUIProxyBase = "spark.ui.proxyBase"
 
