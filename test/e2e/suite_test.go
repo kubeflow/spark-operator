@@ -48,6 +48,7 @@ import (
 	"k8s.io/client-go/rest"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
@@ -136,8 +137,9 @@ var _ = BeforeSuite(func() {
 	Expect(policyv1.AddToScheme(scheme.Scheme)).NotTo(HaveOccurred())
 	// +kubebuilder:scaffold:scheme
 
-	k8sClient, err = client.New(cfg, client.Options{Scheme: scheme.Scheme})
+	baseClient, err := client.NewWithWatch(cfg, client.Options{Scheme: scheme.Scheme})
 	Expect(err).NotTo(HaveOccurred())
+	k8sClient = withSparkImageOverride(baseClient, os.Getenv("SPARK_IMAGE"))
 	Expect(k8sClient).NotTo(BeNil())
 
 	clientset, err = kubernetes.NewForConfig(cfg)
@@ -414,6 +416,25 @@ func collectSparkApplicationsUntilTermination(ctx context.Context, key types.Nam
 		return false, nil
 	})
 	return apps, err
+}
+
+// withSparkImageOverride makes every SparkApplication the tests create use sparkImage, so the suite can run against other Spark versions.
+func withSparkImageOverride(c client.WithWatch, sparkImage string) client.Client {
+	if sparkImage == "" {
+		return c
+	}
+	GinkgoWriter.Printf("Spark image: %s\n", sparkImage)
+	return interceptor.NewClient(c, interceptor.Funcs{
+		Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+			switch app := obj.(type) {
+			case *v1beta2.SparkApplication:
+				app.Spec.Image = ptr.To(sparkImage)
+			case *v1beta2.ScheduledSparkApplication:
+				app.Spec.Template.Image = ptr.To(sparkImage)
+			}
+			return c.Create(ctx, obj, opts...)
+		},
+	})
 }
 
 // loadSparkApplication parses the SparkApplication example at path and gives

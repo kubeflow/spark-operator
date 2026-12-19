@@ -18,6 +18,7 @@ package e2e_test
 
 import (
 	"context"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -31,6 +32,8 @@ import (
 	"k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/yaml"
 	clientretry "k8s.io/client-go/util/retry"
@@ -240,6 +243,188 @@ var _ = Describe("Example SparkApplication", func() {
 			Expect(strings.Contains(string(bytes), "Pi is roughly 3")).To(BeTrue())
 		})
 	})
+
+	Context("spark-pi-pod-template", func() {
+		ctx := context.Background()
+		path := filepath.Join("..", "..", "examples", "spark-pi-pod-template.yaml")
+		var app *v1beta2.SparkApplication
+		var others []*unstructured.Unstructured
+
+		BeforeEach(func() {
+			By("Parsing objects from file")
+			app, others = nil, nil
+			file, err := os.Open(path)
+			Expect(err).NotTo(HaveOccurred())
+			defer func() {
+				_ = file.Close()
+			}()
+			decoder := yaml.NewYAMLOrJSONDecoder(file, 4096)
+			for {
+				obj := &unstructured.Unstructured{}
+				err := decoder.Decode(&obj.Object)
+				if err == io.EOF {
+					break
+				}
+				Expect(err).NotTo(HaveOccurred())
+				if len(obj.Object) == 0 {
+					continue
+				}
+				if obj.GetKind() == "SparkApplication" {
+					app = &v1beta2.SparkApplication{}
+					Expect(runtime.DefaultUnstructuredConverter.FromUnstructured(obj.Object, app)).To(Succeed())
+					continue
+				}
+				others = append(others, obj)
+			}
+			Expect(app).NotTo(BeNil())
+
+			By("Creating ConfigMaps and Secrets")
+			for _, obj := range others {
+				Expect(k8sClient.Create(ctx, obj)).To(Succeed())
+				DeferCleanup(k8sClient.Delete, ctx, obj)
+			}
+
+			By("Creating SparkApplication")
+			Expect(k8sClient.Create(ctx, app)).To(Succeed())
+			DeferCleanup(k8sClient.Delete, ctx, app)
+		})
+
+		It("should apply the pod templates to the driver and executor pods", func() {
+			key := types.NamespacedName{Namespace: app.Namespace, Name: app.Name}
+
+			By("Checking an executor pod while the application runs")
+			var executorPod *corev1.Pod
+			Eventually(func(g Gomega) {
+				podList := &corev1.PodList{}
+				g.Expect(k8sClient.List(ctx, podList, client.InNamespace(app.Namespace), client.MatchingLabels{
+					common.LabelSparkAppName: app.Name,
+					common.LabelSparkRole:    common.SparkRoleExecutor,
+				})).To(Succeed())
+				g.Expect(podList.Items).NotTo(BeEmpty())
+				executorPod = &podList.Items[0]
+			}).WithTimeout(3 * time.Minute).Should(Succeed())
+			expectPodTemplateApplied(executorPod, app.Spec.Executor.Template)
+			executor := containerByName(executorPod, app.Spec.Executor.Template.Spec.Containers[0].Name)
+			Expect(executor.VolumeMounts).To(ContainElement(HaveField("MountPath", "/mnt/disk1")))
+
+			By("Waiting for SparkApplication to complete")
+			Expect(waitForSparkApplicationCompleted(ctx, key)).NotTo(HaveOccurred())
+
+			By("Checking the driver pod")
+			driverPodName := util.GetDriverPodName(app)
+			driverPod := &corev1.Pod{}
+			Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: app.Namespace, Name: driverPodName}, driverPod)).To(Succeed())
+			expectPodTemplateApplied(driverPod, app.Spec.Driver.Template)
+			driver := containerByName(driverPod, app.Spec.Driver.Template.Spec.Containers[0].Name)
+			Expect(driver.Ports).To(ContainElement(HaveField("ContainerPort", int32(12345))))
+
+			By("Checking out driver logs")
+			bytes, err := clientset.CoreV1().Pods(app.Namespace).GetLogs(driverPodName, &corev1.PodLogOptions{}).Do(ctx).Raw()
+			Expect(err).NotTo(HaveOccurred())
+			Expect(string(bytes)).To(ContainSubstring("Pi is roughly 3"))
+		})
+	})
+
+	Context("spark-pi-dynamic-allocation", func() {
+		ctx := context.Background()
+		var app *v1beta2.SparkApplication
+
+		BeforeEach(func() {
+			app = loadSparkApplication(filepath.Join("..", "..", "examples", "spark-pi-dynamic-allocation.yaml"), "spark-pi-dynamic-allocation")
+			Expect(app.Spec.DynamicAllocation).NotTo(BeNil())
+			Expect(app.Spec.DynamicAllocation.MaxExecutors).NotTo(BeNil())
+
+			By("Creating SparkApplication")
+			Expect(k8sClient.Create(ctx, app)).To(Succeed())
+		})
+
+		AfterEach(func() {
+			By("Deleting SparkApplication")
+			Expect(k8sClient.Delete(ctx, app)).To(Succeed())
+		})
+
+		It("should complete with executors within the dynamic allocation bounds", func() {
+			key := types.NamespacedName{Namespace: app.Namespace, Name: app.Name}
+			maxExecutors := int(*app.Spec.DynamicAllocation.MaxExecutors)
+
+			By("Counting executor pods until the application completes")
+			maxSeen := 0
+			Eventually(func(g Gomega) {
+				podList := &corev1.PodList{}
+				g.Expect(k8sClient.List(ctx, podList, client.InNamespace(app.Namespace), client.MatchingLabels{
+					common.LabelSparkAppName: app.Name,
+					common.LabelSparkRole:    common.SparkRoleExecutor,
+				})).To(Succeed())
+				maxSeen = max(maxSeen, len(podList.Items))
+
+				current := &v1beta2.SparkApplication{}
+				g.Expect(k8sClient.Get(ctx, key, current)).To(Succeed())
+				switch current.Status.AppState.State {
+				case v1beta2.ApplicationStateFailed, v1beta2.ApplicationStateFailedSubmission:
+					StopTrying("application failed: " + current.Status.AppState.ErrorMessage).Now()
+				}
+				g.Expect(current.Status.AppState.State).To(Equal(v1beta2.ApplicationStateCompleted))
+			}).WithTimeout(WaitTimeout).WithPolling(PollInterval).Should(Succeed())
+
+			Expect(maxSeen).To(BeNumerically(">=", 1))
+			Expect(maxSeen).To(BeNumerically("<=", maxExecutors))
+
+			By("Checking out driver logs")
+			bytes, err := clientset.CoreV1().Pods(app.Namespace).GetLogs(util.GetDriverPodName(app), &corev1.PodLogOptions{}).Do(ctx).Raw()
+			Expect(err).NotTo(HaveOccurred())
+			Expect(string(bytes)).To(ContainSubstring("Pi is roughly 3"))
+		})
+	})
+
+	DescribeTable("memory overhead factor under old and new key names",
+		func(name string, setFactor func(app *v1beta2.SparkApplication)) {
+			ctx := context.Background()
+			app := loadSparkPi(name)
+			app.Spec.Driver.Memory = ptr.To("1g")
+			app.Spec.Executor.Memory = ptr.To("1g")
+			if app.Spec.SparkConf == nil {
+				app.Spec.SparkConf = map[string]string{}
+			}
+			app.Spec.SparkConf["spark.kubernetes.executor.deleteOnTermination"] = "false"
+			setFactor(app)
+
+			By("Creating SparkApplication")
+			Expect(k8sClient.Create(ctx, app)).To(Succeed())
+			DeferCleanup(k8sClient.Delete, ctx, app)
+
+			key := types.NamespacedName{Namespace: app.Namespace, Name: app.Name}
+			Expect(waitForSparkApplicationCompleted(ctx, key)).NotTo(HaveOccurred())
+
+			// 1g plus 0.5 overhead; the default factor would give 1g + 384Mi.
+			want := resource.MustParse("1536Mi")
+
+			By("Checking the driver pod memory request")
+			driverPod := &corev1.Pod{}
+			Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: app.Namespace, Name: util.GetDriverPodName(app)}, driverPod)).To(Succeed())
+			expectMemoryRequest(driverPod, common.SparkDriverContainerName, want)
+
+			By("Checking the executor pod memory requests")
+			podList := &corev1.PodList{}
+			Expect(k8sClient.List(ctx, podList, client.InNamespace(app.Namespace), client.MatchingLabels{
+				common.LabelSparkAppName: app.Name,
+				common.LabelSparkRole:    common.SparkRoleExecutor,
+			})).To(Succeed())
+			Expect(podList.Items).NotTo(BeEmpty())
+			for i := range podList.Items {
+				expectMemoryRequest(&podList.Items[i], common.Spark3DefaultExecutorContainerName, want)
+			}
+		},
+		Entry("spec.memoryOverheadFactor", "spark-pi-overhead-spec", func(app *v1beta2.SparkApplication) {
+			app.Spec.MemoryOverheadFactor = ptr.To("0.5")
+		}),
+		Entry("old key spark.kubernetes.memoryOverheadFactor", "spark-pi-overhead-old", func(app *v1beta2.SparkApplication) {
+			app.Spec.SparkConf["spark.kubernetes.memoryOverheadFactor"] = "0.5"
+		}),
+		Entry("new keys spark.{driver,executor}.memoryOverheadFactor", "spark-pi-overhead-new", func(app *v1beta2.SparkApplication) {
+			app.Spec.SparkConf["spark.driver.memoryOverheadFactor"] = "0.5"
+			app.Spec.SparkConf["spark.executor.memoryOverheadFactor"] = "0.5"
+		}),
+	)
 
 	Context("fail-submission", func() {
 		ctx := context.Background()
@@ -660,3 +845,30 @@ var _ = Describe("Example SparkApplication", func() {
 		})
 	})
 })
+
+// expectPodTemplateApplied checks that labels, annotations, security context, tolerations and env from template reached pod.
+func expectPodTemplateApplied(pod *corev1.Pod, template *corev1.PodTemplateSpec) {
+	Expect(template).NotTo(BeNil())
+	for k, v := range template.Labels {
+		Expect(pod.Labels).To(HaveKeyWithValue(k, v))
+	}
+	for k, v := range template.Annotations {
+		Expect(pod.Annotations).To(HaveKeyWithValue(k, v))
+	}
+	Expect(pod.Spec.SecurityContext).NotTo(BeNil())
+	Expect(pod.Spec.SecurityContext.RunAsUser).To(Equal(template.Spec.SecurityContext.RunAsUser))
+	Expect(pod.Spec.Tolerations).To(ContainElements(template.Spec.Tolerations))
+
+	want := template.Spec.Containers[0]
+	container := containerByName(pod, want.Name)
+	Expect(container).NotTo(BeNil())
+	Expect(container.Env).To(ContainElements(want.Env))
+	Expect(container.EnvFrom).To(ContainElements(want.EnvFrom))
+}
+
+func expectMemoryRequest(pod *corev1.Pod, containerName string, want resource.Quantity) {
+	container := containerByName(pod, containerName)
+	Expect(container).NotTo(BeNil(), "container %s in pod %s", containerName, pod.Name)
+	got := container.Resources.Requests.Memory()
+	Expect(got.Cmp(want)).To(BeZero(), "pod %s memory request %s, want %s", pod.Name, got.String(), want.String())
+}
