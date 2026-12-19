@@ -254,16 +254,28 @@ func addEnvFrom(pod *corev1.Pod, app *v1beta2.SparkApplication) error {
 	return nil
 }
 
-func addEnvironmentVariable(pod *corev1.Pod, name, value string) error {
+func setConfigDirEnv(pod *corev1.Pod, name, value string) error {
 	i := findContainer(pod)
 	if i < 0 {
 		return fmt.Errorf("failed to add env as Spark container not found")
 	}
 
-	pod.Spec.Containers[i].Env = append(pod.Spec.Containers[i].Env, corev1.EnvVar{
-		Name:  name,
-		Value: value,
-	})
+	container := &pod.Spec.Containers[i]
+	replacement := corev1.EnvVar{Name: name, Value: value}
+	env := container.Env[:0]
+	replaced := false
+	for _, entry := range container.Env {
+		if entry.Name != name {
+			env = append(env, entry)
+		} else if !replaced {
+			env = append(env, replacement)
+			replaced = true
+		}
+	}
+	if !replaced {
+		env = append(env, replacement)
+	}
+	container.Env = env
 	return nil
 }
 
@@ -280,7 +292,7 @@ func addSparkConfigMap(pod *corev1.Pod, app *v1beta2.SparkApplication) error {
 		return err
 	}
 
-	if err := addEnvironmentVariable(pod, common.EnvSparkConfDir, common.DefaultSparkConfDir); err != nil {
+	if err := setConfigDirEnv(pod, common.EnvSparkConfDir, common.DefaultSparkConfDir); err != nil {
 		return err
 	}
 
@@ -300,7 +312,7 @@ func addHadoopConfigMap(pod *corev1.Pod, app *v1beta2.SparkApplication) error {
 		return err
 	}
 
-	if err := addEnvironmentVariable(pod, common.EnvHadoopConfDir, common.DefaultHadoopConfDir); err != nil {
+	if err := setConfigDirEnv(pod, common.EnvHadoopConfDir, common.DefaultHadoopConfDir); err != nil {
 		return err
 	}
 
