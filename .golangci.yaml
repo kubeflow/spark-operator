@@ -64,10 +64,6 @@ linters:
 
   exclusions:
     rules:
-      # exclude staticcheck SA1019 for Result.Requeue.
-      - linters:
-          - staticcheck
-        text: "SA1019: .*\\.Requeue is deprecated: Use `RequeueAfter` instead."
       # exclude staticcheck SA1019 for client deploy mode until they are removed, see #3253.
       - linters:
           - staticcheck
@@ -87,4 +83,3 @@ formatters:
   enable:
     # Check import statements are formatted according to the 'goimport' command.
     - goimports
-
