@@ -20,6 +20,7 @@ import (
 	"fmt"
 
 	"github.com/kubeflow/spark-operator/v2/api/v1beta2"
+	"github.com/kubeflow/spark-operator/v2/pkg/util"
 )
 
 func isJVMApp(appType v1beta2.SparkApplicationType) bool {
@@ -56,8 +57,15 @@ func executorPysparkMemoryBytes(app *v1beta2.SparkApplication) (int64, error) {
 // spark.memory.offHeap.size: bare number means bytes (not MiB).
 // https://spark.apache.org/docs/latest/configuration.html#memory-management
 func sparkOffHeapMemoryBytes(app *v1beta2.SparkApplication) (int64, error) {
-	offHeapMemoryEnabled, found := app.Spec.SparkConf["spark.memory.offHeap.enabled"]
-	if !found || offHeapMemoryEnabled == "false" {
+	value, found := app.Spec.SparkConf["spark.memory.offHeap.enabled"]
+	if !found {
+		return 0, nil
+	}
+	enabled, err := util.ParseSparkBoolean(value)
+	if err != nil {
+		return 0, fmt.Errorf("failed to parse spark.memory.offHeap.enabled=%q: %w", value, err)
+	}
+	if !enabled {
 		return 0, nil
 	}
 	offHeapSize, found := app.Spec.SparkConf["spark.memory.offHeap.size"]
