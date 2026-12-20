@@ -18,7 +18,6 @@ package volcano
 
 import (
 	"fmt"
-	"math"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -794,8 +793,8 @@ func TestBatchSchedulerOptionsOverride(t *testing.T) {
 	}
 }
 
-// TestExecutorMinResources covers the O(1)-multiply path, the upper-bound
-// guard, and the overflow guard introduced to fix the reviewer comment about
+// TestExecutorMinResources covers the O(1)-multiply path and the
+// maximum-Kubernetes-quantity guard introduced to fix the reviewer comment about
 // O(instances) slice allocation.
 func TestExecutorMinResources(t *testing.T) {
 	// base is a JVM app with 1g executor memory and 2 cores.
@@ -890,18 +889,21 @@ func TestExecutorMinResources(t *testing.T) {
 		assert.Equal(t, wantMem.Value(), gotMem.Value(), "2×2560Mi binary-SI")
 	})
 
-	t.Run("huge instances via sparkConf causes overflow error from multiplyQuantity", func(t *testing.T) {
-		// 2_000_000_000 instances: the cap is gone, but multiplyQuantity detects
-		// int64 overflow on the milli-value before doing any allocation.
-		// Per-pod memory = 1408 MiB; milli-value = 1408*1024*1024*1000 = 1476395008000
-		// 1476395008000 * 2e9 >> MaxInt64 (~9.2e18), so multiplyQuantity errors.
+	t.Run("2e9 instances via sparkConf stays within the maximum Kubernetes quantity", func(t *testing.T) {
+		// 2_000_000_000 instances: the cap is gone and the byte-level aggregate
+		// (~2.95e18) still fits in int64, so the multiplication succeeds even
+		// though the milli-value product would overflow.
 		app := base(nil, map[string]string{
 			"spark.executor.instances": "2000000000",
 		})
-		_, err := executorMinResources(app)
-		require.Error(t, err, "expected overflow error for 2e9 instances")
-		assert.Contains(t, err.Error(), "overflow",
-			"error should mention overflow")
+		perPod, err := resourceusage.ExecutorPodResourceList(app)
+		require.NoError(t, err)
+		rl, err := executorMinResources(app)
+		require.NoError(t, err, "2e9 instances should not exceed the maximum Kubernetes quantity")
+		perPodMem := perPod[corev1.ResourceMemory]
+		wantMem := resource.NewQuantity(perPodMem.Value()*2000000000, resource.BinarySI)
+		gotMem := rl[corev1.ResourceMemory]
+		assert.Equal(t, wantMem.Value(), gotMem.Value(), "memory 2e9×1408Mi")
 	})
 
 	t.Run("large but non-overflowing instance count succeeds", func(t *testing.T) {
@@ -916,7 +918,7 @@ func TestExecutorMinResources(t *testing.T) {
 	})
 }
 
-// TestMultiplyQuantity covers the overflow helper directly.
+// TestMultiplyQuantity covers the byte-level double-and-add helper directly.
 func TestMultiplyQuantity(t *testing.T) {
 	t.Run("normal multiply", func(t *testing.T) {
 		q := resource.MustParse("1408Mi")
@@ -928,9 +930,9 @@ func TestMultiplyQuantity(t *testing.T) {
 
 	t.Run("milli-cpu normal multiply", func(t *testing.T) {
 		q := resource.MustParse("500m")
-		got, err := multiplyQuantity(q, 4)
+		got, err := multiplyQuantity(q, 3)
 		require.NoError(t, err)
-		want := resource.MustParse("2")
+		want := resource.MustParse("1500m")
 		assert.Equal(t, want.MilliValue(), got.MilliValue())
 	})
 
@@ -941,40 +943,54 @@ func TestMultiplyQuantity(t *testing.T) {
 		assert.Equal(t, int64(0), got.Value())
 	})
 
-	t.Run("just-safe milli-value: MaxInt64/milli exact boundary", func(t *testing.T) {
-		// Choose q and n so that milli*n is exactly MaxInt64.
-		// 1m has milli-value 1; MaxInt64 * 1m = MaxInt64 millivalue -> no overflow.
-		q := resource.MustParse("1m")
-		n := int64(math.MaxInt64)
-		_, err := multiplyQuantity(q, n)
-		require.NoError(t, err, "milli=1, n=MaxInt64 should not overflow")
+	t.Run("identity: n=1 preserves value and format", func(t *testing.T) {
+		q := resource.MustParse("1408Mi")
+		got, err := multiplyQuantity(q, 1)
+		require.NoError(t, err)
+		assert.Equal(t, 0, q.Cmp(got))
+		assert.Equal(t, q.Format, got.Format)
 	})
 
-	t.Run("overflow: milli-value * n > MaxInt64", func(t *testing.T) {
-		// 2m has milli-value 2; 2*(MaxInt64/2 + 1) overflows.
-		q := resource.MustParse("2m")
-		n := int64(math.MaxInt64/2) + 1
-		_, err := multiplyQuantity(q, n)
-		require.Error(t, err, "should detect milli-value overflow")
-		assert.Contains(t, err.Error(), "overflows int64")
+	t.Run("10000 x 1Ti succeeds and preserves BinarySI format", func(t *testing.T) {
+		// The reviewer's overflow case: the milli-value product overflows int64
+		// while the byte-level aggregate does not.
+		q := resource.MustParse("1Ti")
+		got, err := multiplyQuantity(q, 10000)
+		require.NoError(t, err)
+		want := resource.MustParse("10000Ti")
+		assert.Equal(t, 0, want.Cmp(got))
+		assert.Equal(t, resource.BinarySI, got.Format)
 	})
 
-	t.Run("large memory just under overflow", func(t *testing.T) {
-		// 1Gi = 1073741824 bytes; milli-value = 1073741824000.
-		// max safe n = MaxInt64 / 1073741824000 = 8589934.
-		q := resource.MustParse("1Gi")
-		milli := q.MilliValue() // 1073741824000
-		safeN := math.MaxInt64 / milli
-		_, err := multiplyQuantity(q, safeN)
-		require.NoError(t, err, "safeN should not overflow")
+	t.Run("2e9 x 1408Mi succeeds", func(t *testing.T) {
+		q := resource.MustParse("1408Mi")
+		got, err := multiplyQuantity(q, 2000000000)
+		require.NoError(t, err)
+		want := resource.NewQuantity(q.Value()*2000000000, resource.BinarySI)
+		assert.Equal(t, 0, want.Cmp(got))
 	})
 
-	t.Run("large memory just over overflow", func(t *testing.T) {
-		q := resource.MustParse("1Gi")
-		milli := q.MilliValue()
-		overN := math.MaxInt64/milli + 1
-		_, err := multiplyQuantity(q, overN)
-		require.Error(t, err, "safeN+1 should overflow")
+	t.Run("4Ei x 1 succeeds", func(t *testing.T) {
+		q := resource.MustParse("4Ei")
+		_, err := multiplyQuantity(q, 1)
+		require.NoError(t, err)
+	})
+
+	t.Run("4Ei x 2 exceeds the maximum Kubernetes quantity", func(t *testing.T) {
+		// 2 * 4Ei = 2^63 bytes, one past MaxInt64.
+		q := resource.MustParse("4Ei")
+		_, err := multiplyQuantity(q, 2)
+		require.Error(t, err, "2×4Ei should exceed the maximum Kubernetes quantity")
+		assert.Contains(t, err.Error(), "exceeds the maximum Kubernetes quantity")
+	})
+
+	t.Run("multiplyResourceList names the resource in the error", func(t *testing.T) {
+		src := corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("4Ei")}
+		_, err := multiplyResourceList(src, 2)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "memory")
+		assert.Contains(t, err.Error(), "2 executors")
+		assert.Contains(t, err.Error(), "exceeds the maximum Kubernetes quantity")
 	})
 }
 

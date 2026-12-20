@@ -195,10 +195,8 @@ func (s *Scheduler) syncPodGroupInClusterMode(app *v1beta2.SparkApplication) err
 }
 
 // multiplyResourceList returns a new ResourceList whose every quantity equals
-// q * n.  The Format of the original quantity is preserved on the result.
-// An error is returned if the multiplication would overflow int64 in the
-// milli-value representation (which is the finest granularity k8s uses
-// internally).
+// q * n. The Format of the original quantity is preserved on the result, and an
+// error is returned if an aggregate exceeds the maximum Kubernetes quantity.
 func multiplyResourceList(src corev1.ResourceList, n int32) (corev1.ResourceList, error) {
 	if n == 0 {
 		return corev1.ResourceList{}, nil
@@ -207,30 +205,36 @@ func multiplyResourceList(src corev1.ResourceList, n int32) (corev1.ResourceList
 	for name, q := range src {
 		scaled, err := multiplyQuantity(q, int64(n))
 		if err != nil {
-			return nil, fmt.Errorf("overflow multiplying resource %s by %d: %w", name, n, err)
+			return nil, fmt.Errorf("aggregate %s for %d executors exceeds the maximum Kubernetes quantity", name, n)
 		}
 		result[name] = scaled
 	}
 	return result, nil
 }
 
-// multiplyQuantity returns q*n while preserving q.Format.
-// It errors on int64 milli-value overflow.
+// multiplyQuantity multiplies q by n using binary double-and-add on copies of
+// the Quantity. This avoids MilliValue(), which can overflow for aggregates
+// such as 1Ti x 10000 executors; Quantity.Add falls back to arbitrary precision
+// when the int64 path overflows, so the doubling cannot wrap.
 func multiplyQuantity(q resource.Quantity, n int64) (resource.Quantity, error) {
-	milli := q.MilliValue()
-	if milli != 0 {
-		// Overflow guard: milli*n overflows when n > MaxInt64/|milli|.
-		if milli > 0 && n > math.MaxInt64/milli {
-			return resource.Quantity{}, fmt.Errorf("milli-value %d × %d overflows int64", milli, n)
+	executors := n
+	result := resource.Quantity{Format: q.Format}
+	addend := q.DeepCopy()
+	for n > 0 {
+		if n&1 == 1 {
+			result.Add(addend)
 		}
-		if milli < 0 && n > math.MaxInt64/(-milli) {
-			return resource.Quantity{}, fmt.Errorf("milli-value %d × %d overflows int64", milli, n)
+		n >>= 1
+		if n > 0 {
+			tmp := addend.DeepCopy()
+			addend.Add(tmp)
 		}
 	}
-	// Build the result from the scaled milli-value, then restore the original
-	// Format so binary-SI quantities (e.g. Gi) remain binary-SI.
-	scaled := resource.NewMilliQuantity(milli*n, q.Format)
-	return *scaled, nil
+	// Guard against quantities Kubernetes cannot represent.
+	if result.CmpInt64(math.MaxInt64) > 0 {
+		return resource.Quantity{}, fmt.Errorf("aggregate resource for %d executors exceeds the maximum Kubernetes quantity", executors)
+	}
+	return result, nil
 }
 
 // executorMinResources returns the aggregate resource requests for all initial
@@ -238,9 +242,9 @@ func multiplyQuantity(q resource.Quantity, n int64) (resource.Quantity, error) {
 // memoryOverheadFactor applied.
 //
 // instances is unbounded user input (no CRD maximum, sparkConf is a free-form
-// string map).  We multiply per-resource directly in O(1) space rather than
-// building a slice of length instances.  multiplyQuantity returns a clear error
-// if the milli-value of any resource would overflow int64 when scaled.
+// string map). We multiply per-resource directly in O(1) space rather than
+// building a slice of length instances. multiplyQuantity returns a clear error
+// if any aggregate exceeds the maximum Kubernetes quantity.
 func executorMinResources(app *v1beta2.SparkApplication) (corev1.ResourceList, error) {
 	perPod, err := resourceusage.ExecutorPodResourceList(app)
 	if err != nil {
