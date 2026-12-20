@@ -80,7 +80,7 @@ func ingressPathAndAnnotations(path string, annotations map[string]string) (stri
 		if !strings.HasPrefix(path, "/") || strings.Contains(path, "//") ||
 			strings.Contains(path, "/./") || strings.Contains(path, "/../") ||
 			strings.Contains(strings.ToLower(path), "%2f") || strings.HasSuffix(path, "/.") || strings.HasSuffix(path, "/..") {
-			return "", "", nil, fmt.Errorf("Ingress path %q is invalid for a Prefix rule with nginx rewrites disabled", path)
+			return "", "", nil, fmt.Errorf("the Ingress path %q is invalid for a Prefix rule with nginx rewrites disabled", path)
 		}
 		return path, networkingv1.PathTypePrefix, result, nil
 	}
