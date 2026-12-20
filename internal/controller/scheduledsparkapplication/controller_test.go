@@ -503,7 +503,7 @@ var _ = Describe("ScheduledSparkApplication concurrency policy", func() {
 
 	BeforeEach(func() {
 		schedule = &v1beta2.ScheduledSparkApplication{
-			ObjectMeta: metav1.ObjectMeta{Name: "schedule", Namespace: "default"},
+			ObjectMeta: metav1.ObjectMeta{Name: "schedule", Namespace: "default", UID: "current"},
 		}
 		now := time.Now()
 		older = &v1beta2.SparkApplication{
@@ -512,6 +512,12 @@ var _ = Describe("ScheduledSparkApplication concurrency policy", func() {
 				Namespace:         schedule.Namespace,
 				CreationTimestamp: metav1.NewTime(now.Add(-time.Minute)),
 				Labels:            map[string]string{common.LabelScheduledSparkAppName: schedule.Name},
+				OwnerReferences: []metav1.OwnerReference{{
+					APIVersion: v1beta2.SchemeGroupVersion.String(),
+					Kind:       "ScheduledSparkApplication",
+					Name:       schedule.Name,
+					UID:        schedule.UID,
+				}},
 			},
 			Status: v1beta2.SparkApplicationStatus{
 				AppState: v1beta2.ApplicationState{State: v1beta2.ApplicationStateRunning},
@@ -523,9 +529,12 @@ var _ = Describe("ScheduledSparkApplication concurrency policy", func() {
 	})
 
 	Context("Forbid", func() {
-		It("waits for an older active run even when the most recent run has completed", func(ctx SpecContext) {
+		BeforeEach(func() {
 			schedule.Spec.ConcurrencyPolicy = v1beta2.ConcurrencyForbid
 			newer.Status.AppState.State = v1beta2.ApplicationStateCompleted
+		})
+
+		It("waits for an older active run even when the most recent run has completed", func(ctx SpecContext) {
 			kubeClient := fake.NewClientBuilder().WithScheme(k8sClient.Scheme()).WithObjects(older, newer).Build()
 			r := &Reconciler{client: kubeClient}
 
@@ -538,6 +547,23 @@ var _ = Describe("ScheduledSparkApplication concurrency policy", func() {
 			Expect(err).NotTo(HaveOccurred())
 			Expect(allowed).To(BeTrue())
 		})
+
+		DescribeTable("ignores an older active application with the same schedule label", func(ownerUID types.UID) {
+			if ownerUID == "" {
+				older.OwnerReferences = nil
+			} else {
+				older.OwnerReferences[0].UID = ownerUID
+			}
+			kubeClient := fake.NewClientBuilder().WithScheme(k8sClient.Scheme()).WithObjects(older, newer).Build()
+			r := &Reconciler{client: kubeClient}
+
+			allowed, err := r.shouldStartNextRun(schedule)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(allowed).To(BeTrue())
+		},
+			Entry("without an owner", types.UID("")),
+			Entry("owned by a previous schedule with the same name", types.UID("previous")),
+		)
 	})
 
 	Context("Replace", func() {
