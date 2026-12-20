@@ -27,21 +27,16 @@ func isJVMApp(appType v1beta2.SparkApplicationType) bool {
 	return appType == v1beta2.SparkApplicationTypeJava || appType == v1beta2.SparkApplicationTypeScala
 }
 
-func bytesToMi(b int64) string {
-	// Floors to the nearest MiB (integer division), matching Spark's own
-	// behaviour: Spark computes overhead in whole MiB via
-	//   max((heapMiB * factor).toInt, minMiB)
-	// then adds to heap MiB and emits the string.  Because heap strings like
-	// "1g" produce an exact number of MiB, and because we compute overhead
-	// as int64(heapBytes * factor) / MiB, our result equals Spark's for all
-	// realistic inputs (see TestRoundingMatchesSpark).
-	return fmt.Sprintf("%dMi", b/1024/1024)
+// formatMi renders an already-whole-MiB value as a Kubernetes memory quantity.
+func formatMi(mib int64) string {
+	return fmt.Sprintf("%dMi", mib)
 }
 
-// executorPysparkMemoryBytes returns the pyspark memory contribution for Python
-// executors.  spark.executor.pyspark.memory: bare number means MiB.
+// executorPysparkMemoryMiB returns the pyspark memory contribution for Python
+// executors, floored to whole MiB like every other component.
+// spark.executor.pyspark.memory: bare number means MiB.
 // https://spark.apache.org/docs/latest/configuration.html#execution-behavior
-func executorPysparkMemoryBytes(app *v1beta2.SparkApplication) (int64, error) {
+func executorPysparkMemoryMiB(app *v1beta2.SparkApplication) (int64, error) {
 	pysparkMemory, found := app.Spec.SparkConf["spark.executor.pyspark.memory"]
 	if app.Spec.Type != v1beta2.SparkApplicationTypePython || !found {
 		return 0, nil
@@ -50,13 +45,14 @@ func executorPysparkMemoryBytes(app *v1beta2.SparkApplication) (int64, error) {
 	if err != nil {
 		return 0, fmt.Errorf("failed to parse spark.executor.pyspark.memory=%q: %w", pysparkMemory, err)
 	}
-	return b, nil
+	return b / bytesPerMiB, nil
 }
 
-// sparkOffHeapMemoryBytes returns the off-heap memory contribution.
+// sparkOffHeapMemoryMiB returns the off-heap memory contribution, floored to
+// whole MiB like every other component.
 // spark.memory.offHeap.size: bare number means bytes (not MiB).
 // https://spark.apache.org/docs/latest/configuration.html#memory-management
-func sparkOffHeapMemoryBytes(app *v1beta2.SparkApplication) (int64, error) {
+func sparkOffHeapMemoryMiB(app *v1beta2.SparkApplication) (int64, error) {
 	value, found := app.Spec.SparkConf["spark.memory.offHeap.enabled"]
 	if !found {
 		return 0, nil
@@ -76,11 +72,11 @@ func sparkOffHeapMemoryBytes(app *v1beta2.SparkApplication) (int64, error) {
 	if err != nil {
 		return 0, fmt.Errorf("failed to parse spark.memory.offHeap.size=%q: %w", offHeapSize, err)
 	}
-	return b, nil
+	return b / bytesPerMiB, nil
 }
 
 // driverMemoryRequest returns the total driver pod memory request as a MiB
-// string. See effective_config.go for the CRD-vs-sparkConf precedence rules.
+// string. See effective_config.go for the precedence rules.
 //
 // https://github.com/apache/spark/blob/11b682cf5b7c5360a02410be288b7905eecc1d28/resource-managers/kubernetes/core/src/main/scala/org/apache/spark/deploy/k8s/features/BasicDriverFeatureStep.scala#L88
 func driverMemoryRequest(app *v1beta2.SparkApplication) (string, error) {
@@ -88,12 +84,13 @@ func driverMemoryRequest(app *v1beta2.SparkApplication) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return bytesToMi(cfg.totalBytes()), nil
+	return formatMi(cfg.totalMiB()), nil
 }
 
 // executorMemoryRequest returns the total executor pod memory request as a MiB
-// string, including pyspark and off-heap contributions.
-// See effective_config.go for the CRD-vs-sparkConf precedence rules.
+// string, including pyspark and off-heap contributions, each floored to whole
+// MiB before being summed.
+// See effective_config.go for the precedence rules.
 //
 // https://github.com/apache/spark/blob/11b682cf5b7c5360a02410be288b7905eecc1d28/resource-managers/kubernetes/core/src/main/scala/org/apache/spark/deploy/k8s/features/BasicExecutorFeatureStep.scala#L121
 func executorMemoryRequest(app *v1beta2.SparkApplication) (string, error) {
@@ -102,15 +99,18 @@ func executorMemoryRequest(app *v1beta2.SparkApplication) (string, error) {
 		return "", err
 	}
 
-	pysparkBytes, err := executorPysparkMemoryBytes(app)
+	pysparkMiB, err := executorPysparkMemoryMiB(app)
 	if err != nil {
 		return "", err
 	}
 
-	offHeapBytes, err := sparkOffHeapMemoryBytes(app)
+	offHeapMiB, err := sparkOffHeapMemoryMiB(app)
 	if err != nil {
 		return "", err
 	}
 
-	return bytesToMi(cfg.totalBytes() + pysparkBytes + offHeapBytes), nil
+	total := cfg.totalMiB()
+	total = addMiB(total, pysparkMiB)
+	total = addMiB(total, offHeapMiB)
+	return formatMi(total), nil
 }

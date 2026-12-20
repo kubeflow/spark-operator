@@ -20,75 +20,51 @@ import (
 	"fmt"
 	"math"
 	"strconv"
+	"strings"
 
 	"github.com/kubeflow/spark-operator/v2/api/v1beta2"
 	"github.com/kubeflow/spark-operator/v2/pkg/common"
 )
 
-// effectiveMemoryConfig holds the resolved memory configuration for a single pod
-// (driver or executor) after applying the CRD-vs-sparkConf precedence rules
-// documented below.
+// bytesPerMiB is the divisor used to floor byte values to whole MiB, matching
+// Spark's bytesConf(ByteUnit.MiB) reads of these settings.
+const bytesPerMiB = int64(1) << 20
+
+// addMiB sums two non-negative MiB values, saturating instead of wrapping.
+// Overflow is unreachable because byteStringAsBytes rejects values above
+// math.MaxInt64 bytes and every operand here is such a value floored to MiB;
+// the guard keeps that invariant explicit.
+func addMiB(a, b int64) int64 {
+	if a > math.MaxInt64-b {
+		return math.MaxInt64
+	}
+	return a + b
+}
+
+// effectiveMemoryConfig holds the resolved memory configuration for a single
+// pod (driver or executor) in whole MiB, matching Spark, which reads each
+// memory setting as MiB (floored) and then sums the components.
 type effectiveMemoryConfig struct {
-	// heapBytes is the effective spark.driver.memory / spark.executor.memory in bytes.
-	heapBytes int64
-	// memoryOverheadBytes is non-zero only when an explicit memoryOverhead is set;
-	// zero means the factor-based calculation should be used.
-	memoryOverheadBytes int64
-	// overheadExplicit is true when memoryOverheadBytes was sourced from an
-	// explicit field rather than the default factor.
+	// heapMiB is the effective spark.driver.memory / spark.executor.memory in MiB.
+	heapMiB int64
+	// overheadMiB is the explicit memoryOverhead in MiB when overheadExplicit
+	// is true, otherwise max(heapMiB*factor, minOverheadMiB) already in MiB.
+	overheadMiB int64
+	// overheadExplicit is true when overhead came from an explicit field or
+	// sparkConf key rather than from the factor calculation.
 	overheadExplicit bool
-	// overheadFactor is the effective memoryOverheadFactor to apply when
-	// overheadExplicit is false.
-	overheadFactor float64
+	// minOverheadMiB is the effective spark.{driver,executor}.minMemoryOverhead
+	// (Spark 4+, SPARK-47208) in MiB; it only applies when overhead is implicit.
+	minOverheadMiB int64
 }
 
-// totalBytes returns heapBytes + overhead bytes, where overhead is either the
-// explicit value or max(heap*factor, MinMemoryOverhead).
-//
-// Spark computes overhead in whole MiB: max(int(heapMiB * factor), 384).
-// We compute in bytes and floor the total at the end (in bytesToMi), which
-// produces the same integer-MiB result because:
-//
-//	int64(heapBytes * factor) / 1024 / 1024  ==  int(heapMiB * factor)
-//
-// for any heap that is an exact number of MiB (which all Spark memory
-// strings produce).  bytesToMi then floors the grand total, matching Spark.
-func (e *effectiveMemoryConfig) totalBytes() int64 {
-	if e.overheadExplicit {
-		return e.heapBytes + e.memoryOverheadBytes
-	}
-	overhead := int64(float64(e.heapBytes) * e.overheadFactor)
-	if overhead < common.MinMemoryOverhead {
-		overhead = common.MinMemoryOverhead
-	}
-	return e.heapBytes + overhead
+// totalMiB returns the pod's heap plus overhead in whole MiB.
+func (e *effectiveMemoryConfig) totalMiB() int64 {
+	return addMiB(e.heapMiB, e.overheadMiB)
 }
 
-// Precedence rules, verified against
-// internal/controller/sparkapplication/submission.go buildSparkSubmitArgs:
-//
-//	Option order: memoryOverheadFactorOption(10) → sparkConfOption(12) →
-//	              driverConfOption(15) → executorConfOption(19)
-//
-// Spark CLI processes --conf flags in order and the LAST occurrence wins.
-// Therefore:
-//
-//   - spark.driver.memory / spark.executor.memory: CRD field wins over sparkConf
-//     (driverConfOption/executorConfOption run after sparkConfOption).
-//
-//   - spark.driver.memoryOverhead / spark.executor.memoryOverhead: CRD field wins.
-//
-//   - Factor keys (highest to lowest priority for the factor):
-//       1. sparkConf[spark.driver.memoryOverheadFactor] (driver) or
-//          sparkConf[spark.executor.memoryOverheadFactor] (executor)  — Spark 3.3+,
-//          per-role key, wins over the cluster-wide key.
-//       2. sparkConf[spark.kubernetes.memoryOverheadFactor] — cluster-wide key,
-//          wins over the CRD structured field (sparkConfOption runs after
-//          memoryOverheadFactorOption).
-//       3. spec.MemoryOverheadFactor — structured CRD field.
-//       4. Language default: 0.1 for JVM (Java/Scala), 0.4 for non-JVM (Python/R).
-
-// effectiveDriverConfig returns the resolved memory configuration for the driver.
+// effectiveDriverConfig returns the resolved driver memory configuration.
+// See effectivePodConfig for the precedence rules.
 func effectiveDriverConfig(app *v1beta2.SparkApplication) (*effectiveMemoryConfig, error) {
 	return effectivePodConfig(
 		app,
@@ -97,10 +73,12 @@ func effectiveDriverConfig(app *v1beta2.SparkApplication) (*effectiveMemoryConfi
 		common.SparkDriverMemory,
 		common.SparkDriverMemoryOverhead,
 		common.SparkDriverMemoryOverheadFactor,
+		common.SparkDriverMinMemoryOverhead,
 	)
 }
 
-// effectiveExecutorConfig returns the resolved memory configuration for an executor.
+// effectiveExecutorConfig returns the resolved executor memory configuration.
+// See effectivePodConfig for the precedence rules.
 func effectiveExecutorConfig(app *v1beta2.SparkApplication) (*effectiveMemoryConfig, error) {
 	return effectivePodConfig(
 		app,
@@ -109,26 +87,40 @@ func effectiveExecutorConfig(app *v1beta2.SparkApplication) (*effectiveMemoryCon
 		common.SparkExecutorMemory,
 		common.SparkExecutorMemoryOverhead,
 		common.SparkExecutorMemoryOverheadFactor,
+		common.SparkExecutorMinMemoryOverhead,
 	)
 }
 
-// effectivePodConfig is the shared resolver for driver and executor.
+// effectivePodConfig resolves the memory configuration for one pod role and is
+// the authoritative description of the precedence rules.
 //
-// Precedence for heap:
-//  1. CRD structured field (Memory *string) — if non-nil it is used as-is.
-//  2. sparkConf[heapKey] — raw string from spec.SparkConf.
-//  3. Default: common.DefaultMemoryBytes (1 GiB, matching Spark's own default).
+// The rules mirror the option order in submission.go buildSparkSubmitArgs:
+// memoryOverheadFactorOption(10) → sparkConfOption(12) → driverConfOption(15)
+// → executorConfOption(19). Spark processes --conf flags in order and the last
+// occurrence wins, so a CRD structured field overrides the sparkConf key for
+// the same setting.
 //
-// Precedence for overhead:
-//  1. CRD structured field (MemoryOverhead *string) — explicit, factor not applied.
-//  2. sparkConf[overheadKey] — raw string; explicit, factor not applied.
-//  3. Default: apply overheadFactor (resolved below).
+// Heap (spark.driver.memory / spark.executor.memory): CRD structured field,
+// then the sparkConf key, then common.DefaultMemoryBytes (1 GiB, Spark's own
+// default).
 //
-// Precedence for overheadFactor (see effectiveOverheadFactor):
-//  1. sparkConf[perRoleFactorKey] — per-role key (spark.driver/executor.memoryOverheadFactor).
-//  2. sparkConf[spark.kubernetes.memoryOverheadFactor] — cluster-wide key.
-//  3. spec.MemoryOverheadFactor — structured CRD field.
-//  4. Language default (0.1 JVM / 0.4 non-JVM).
+// Overhead (spark.driver.memoryOverhead / spark.executor.memoryOverhead): CRD
+// structured field, then the sparkConf key. An explicit value is floored to
+// whole MiB and used as-is; the factor and the minimum overhead do not apply.
+// Without an explicit value the overhead is
+// max(int64(heapMiB * factor), minOverheadMiB), where Go's float-to-int
+// conversion truncates like Scala's toInt.
+//
+// minMemoryOverhead (spark.driver.minMemoryOverhead /
+// spark.executor.minMemoryOverhead, Spark 4+, SPARK-47208): sparkConf value,
+// defaulting to common.MinMemoryOverhead (384 MiB, Spark's own default). The
+// minimum only applies when the overhead is not explicit. Spark versions before
+// 4 ignore these keys, so honoring them over-reserves there.
+//
+// Overhead factor: sparkConf per-role key (spark.{driver,executor}.
+// memoryOverheadFactor, Spark 3.3+), then sparkConf
+// spark.kubernetes.memoryOverheadFactor, then spec.memoryOverheadFactor, then
+// the language default (0.1 for JVM apps, 0.4 otherwise).
 func effectivePodConfig(
 	app *v1beta2.SparkApplication,
 	crdMemory *string,
@@ -136,115 +128,116 @@ func effectivePodConfig(
 	heapKey string,
 	overheadKey string,
 	perRoleFactorKey string,
+	minOverheadKey string,
 ) (*effectiveMemoryConfig, error) {
 	cfg := &effectiveMemoryConfig{}
 
-	// --- Heap ---
-	switch {
-	case crdMemory != nil:
-		b, err := byteStringAsBytes(*crdMemory, DefaultUnitMiB)
-		if err != nil {
-			return nil, fmt.Errorf("failed to parse %s CRD field %q: %w", heapKey, *crdMemory, err)
-		}
-		cfg.heapBytes = b
-	case app.Spec.SparkConf[heapKey] != "":
-		b, err := byteStringAsBytes(app.Spec.SparkConf[heapKey], DefaultUnitMiB)
-		if err != nil {
-			return nil, fmt.Errorf("failed to parse sparkConf %s=%q: %w",
-				heapKey, app.Spec.SparkConf[heapKey], err)
-		}
-		cfg.heapBytes = b
-	default:
-		cfg.heapBytes = common.DefaultMemoryBytes
+	heapBytes, found, err := lookupMemoryBytes(crdMemory, app.Spec.SparkConf, heapKey, DefaultUnitMiB)
+	if err != nil {
+		return nil, err
+	}
+	if found {
+		cfg.heapMiB = heapBytes / bytesPerMiB
+	} else {
+		cfg.heapMiB = common.DefaultMemoryBytes / bytesPerMiB
 	}
 
-	// --- Overhead ---
-	switch {
-	case crdOverhead != nil:
-		b, err := byteStringAsBytes(*crdOverhead, DefaultUnitMiB)
-		if err != nil {
-			return nil, fmt.Errorf("failed to parse %s CRD field %q: %w", overheadKey, *crdOverhead, err)
-		}
-		cfg.memoryOverheadBytes = b
-		cfg.overheadExplicit = true
-	case app.Spec.SparkConf[overheadKey] != "":
-		b, err := byteStringAsBytes(app.Spec.SparkConf[overheadKey], DefaultUnitMiB)
-		if err != nil {
-			return nil, fmt.Errorf("failed to parse sparkConf %s=%q: %w",
-				overheadKey, app.Spec.SparkConf[overheadKey], err)
-		}
-		cfg.memoryOverheadBytes = b
-		cfg.overheadExplicit = true
-	default:
-		factor, err := effectiveOverheadFactor(app, perRoleFactorKey)
-		if err != nil {
-			return nil, err
-		}
-		cfg.overheadFactor = factor
+	minBytes, found, err := lookupMemoryBytes(nil, app.Spec.SparkConf, minOverheadKey, DefaultUnitMiB)
+	if err != nil {
+		return nil, err
+	}
+	if found {
+		cfg.minOverheadMiB = minBytes / bytesPerMiB
+	} else {
+		cfg.minOverheadMiB = common.MinMemoryOverhead / bytesPerMiB
 	}
 
+	overheadBytes, found, err := lookupMemoryBytes(crdOverhead, app.Spec.SparkConf, overheadKey, DefaultUnitMiB)
+	if err != nil {
+		return nil, err
+	}
+	if found {
+		cfg.overheadMiB = overheadBytes / bytesPerMiB
+		cfg.overheadExplicit = true
+		return cfg, nil
+	}
+
+	factor, err := effectiveOverheadFactor(app, perRoleFactorKey)
+	if err != nil {
+		return nil, err
+	}
+	cfg.overheadMiB = int64(float64(cfg.heapMiB) * factor)
+	if cfg.overheadMiB < cfg.minOverheadMiB {
+		cfg.overheadMiB = cfg.minOverheadMiB
+	}
 	return cfg, nil
 }
 
-// effectiveOverheadFactor returns the memory overhead factor to use.
-//
-// Precedence:
-//  1. sparkConf[perRoleFactorKey] — spark.driver.memoryOverheadFactor or
-//     spark.executor.memoryOverheadFactor (Spark 3.3+, role-specific, highest priority).
-//  2. sparkConf[spark.kubernetes.memoryOverheadFactor] — cluster-wide key;
-//     wins over the CRD field because sparkConfOption runs after
-//     memoryOverheadFactorOption in buildSparkSubmitArgs.
-//  3. spec.MemoryOverheadFactor — structured CRD field.
-//  4. Language default: 0.1 for JVM (Java/Scala), 0.4 for non-JVM (Python/R).
-//
-// The resolved factor must be a finite non-negative number; NaN, Inf, and
-// negative values return an error.
+// lookupMemoryBytes resolves a memory setting to bytes, preferring the CRD
+// structured field over the sparkConf key (see effectivePodConfig). unit is the
+// unit Spark assumes for a bare number. found is false when neither source
+// carries a non-empty value, so the caller can apply its default.
+func lookupMemoryBytes(crd *string, conf map[string]string, key string, unit DefaultUnit) (bytes int64, found bool, err error) {
+	var raw string
+	switch {
+	case crd != nil && *crd != "":
+		raw = *crd
+	case conf[key] != "":
+		raw = conf[key]
+	default:
+		return 0, false, nil
+	}
+	b, err := byteStringAsBytes(raw, unit)
+	if err != nil {
+		return 0, false, fmt.Errorf("failed to parse %s=%q: %w", key, raw, err)
+	}
+	return b, true, nil
+}
+
+// effectiveOverheadFactor returns the memory overhead factor to use; see
+// effectivePodConfig for the precedence rules. The factor must be a finite
+// non-negative number; NaN, Inf and negative values return an error.
 func effectiveOverheadFactor(app *v1beta2.SparkApplication, perRoleFactorKey string) (float64, error) {
-	// 1. Per-role sparkConf key (highest priority).
-	if raw, ok := app.Spec.SparkConf[perRoleFactorKey]; ok && raw != "" {
-		f, err := strconv.ParseFloat(raw, 64)
-		if err != nil {
-			return 0, fmt.Errorf("failed to parse sparkConf %s=%q: %w", perRoleFactorKey, raw, err)
-		}
-		if err := validateFactor(f, perRoleFactorKey); err != nil {
-			return 0, err
-		}
-		return f, nil
+	candidates := []struct {
+		name string
+		raw  string
+	}{
+		{perRoleFactorKey, app.Spec.SparkConf[perRoleFactorKey]},
+		{common.SparkKubernetesMemoryOverheadFactor, app.Spec.SparkConf[common.SparkKubernetesMemoryOverheadFactor]},
 	}
-	// 2. Cluster-wide sparkConf key.
-	if raw, ok := app.Spec.SparkConf[common.SparkKubernetesMemoryOverheadFactor]; ok && raw != "" {
-		f, err := strconv.ParseFloat(raw, 64)
-		if err != nil {
-			return 0, fmt.Errorf("failed to parse sparkConf %s=%q: %w",
-				common.SparkKubernetesMemoryOverheadFactor, raw, err)
-		}
-		if err := validateFactor(f, common.SparkKubernetesMemoryOverheadFactor); err != nil {
-			return 0, err
-		}
-		return f, nil
+	if app.Spec.MemoryOverheadFactor != nil {
+		candidates = append(candidates, struct {
+			name string
+			raw  string
+		}{"spec.memoryOverheadFactor", *app.Spec.MemoryOverheadFactor})
 	}
-	// 3. CRD structured field.
-	if app.Spec.MemoryOverheadFactor != nil && *app.Spec.MemoryOverheadFactor != "" {
-		f, err := strconv.ParseFloat(*app.Spec.MemoryOverheadFactor, 64)
-		if err != nil {
-			return 0, fmt.Errorf("failed to parse spec.MemoryOverheadFactor %q: %w",
-				*app.Spec.MemoryOverheadFactor, err)
+	for _, candidate := range candidates {
+		if strings.TrimSpace(candidate.raw) == "" {
+			continue
 		}
-		if err := validateFactor(f, "spec.MemoryOverheadFactor"); err != nil {
-			return 0, err
-		}
-		return f, nil
+		return parseOverheadFactor(candidate.raw, candidate.name)
 	}
-	// 4. Language defaults.
 	if isJVMApp(app.Spec.Type) {
 		return common.DefaultJVMMemoryOverheadFactor, nil
 	}
 	return common.DefaultNonJVMMemoryOverheadFactor, nil
 }
 
+// parseOverheadFactor parses and validates one candidate overhead factor value.
+func parseOverheadFactor(raw, name string) (float64, error) {
+	f, err := strconv.ParseFloat(strings.TrimSpace(raw), 64)
+	if err != nil {
+		return 0, fmt.Errorf("failed to parse %s=%q: %w", name, raw, err)
+	}
+	if err := validateFactor(f, name); err != nil {
+		return 0, err
+	}
+	return f, nil
+}
+
 // validateFactor rejects NaN, Inf, negative, and unreasonably large overhead
-// factors. A factor above 1000 would make int64(heapBytes * factor) overflow
-// for any non-trivial heap, so we reject it with a clear error.
+// factors. A factor above 1000 would make int64(heapMiB * factor) overflow
+// int64 for any non-trivial heap, so we reject it with a clear error.
 func validateFactor(f float64, key string) error {
 	if math.IsNaN(f) || math.IsInf(f, 0) {
 		return fmt.Errorf("memory overhead factor %s=%v must be a finite number", key, f)

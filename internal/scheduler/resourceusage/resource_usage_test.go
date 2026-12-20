@@ -136,10 +136,8 @@ func TestDriverPodResourceList(t *testing.T) {
 		{
 			// heap = 4g = 4096 Mi
 			// factor = 0.1 (JVM default)
-			// overhead = max(4096 * 0.1, 384) = max(409.6, 384) = 409.6 → int64 truncation → 409 MiB
-			//   Note: int64(math.Max(...)) truncates toward zero (floors), NOT rounds.
-			//   4096 * 1024 * 1024 * 0.1 = 429496729.6 bytes → int64 = 429496729 bytes
-			//   429496729 / 1024 / 1024 = 409 Mi (integer division floors again)
+			// overhead = max(int(4096 * 0.1), 384) = max(409, 384) = 409 Mi
+			//   Spark truncates (4096 * 0.1).toInt toward zero, like Go's int64 cast.
 			// total = 4096 + 409 = 4505 Mi
 			name: "JVM default overhead factor — factor dominates (above 384Mi floor)",
 			app: &v1beta2.SparkApplication{
@@ -179,14 +177,11 @@ func TestDriverPodResourceList(t *testing.T) {
 		{
 			// heap = 1g = 1024 Mi
 			// factor = 0.4 (Python/non-JVM default)
-			// overhead = max(1024 * 1024 * 1024 * 0.4, 384 * 1024 * 1024)
-			//          = max(429496729.6 bytes, 402653184 bytes)
-			//   int64(429496729.6) = 429496729 bytes (truncated)
-			//   429496729 / 1024 / 1024 = 409 Mi (integer division floors)
+			// overhead = max(int(1024 * 0.4), 384) = max(409, 384) = 409 Mi
 			// total = 1024 + 409 = 1433 Mi
 			//
-			// int64() conversion of float64 also truncates toward zero.
-			// So 0.4 * 1024 MiB = 409.6 MiB → 409 MiB (NOT 410).
+			// Spark truncates (heapMiB * factor).toInt toward zero, so
+			// 1024 * 0.4 = 409.6 → 409 Mi (NOT 410).
 			name: "Python default overhead factor — confirmed floor not round",
 			app: &v1beta2.SparkApplication{
 				Spec: v1beta2.SparkApplicationSpec{
@@ -224,10 +219,7 @@ func TestDriverPodResourceList(t *testing.T) {
 		},
 		{
 			// heap = 4g = 4096 Mi, custom factor = 0.5
-			// overhead = max(4096 * 1024 * 1024 * 0.5, 384 * 1024 * 1024)
-			//          = max(2147483648 bytes, 402653184 bytes)
-			//   int64(2147483648.0) = 2147483648 bytes
-			//   2147483648 / 1024 / 1024 = 2048 Mi
+			// overhead = max(int(4096 * 0.5), 384) = max(2048, 384) = 2048 Mi
 			// total = 4096 + 2048 = 6144 Mi
 			name: "custom overhead factor 0.5 above floor",
 			app: &v1beta2.SparkApplication{
@@ -291,7 +283,7 @@ func TestExecutorPodResourceList(t *testing.T) {
 		},
 		{
 			// heap = 1g = 1024 Mi; factor = 0.4 (Python); overhead = 409 Mi (truncated)
-			// pyspark = 256m = 256 Mi
+			// pyspark = 256m = 256 Mi, floored as its own component
 			// total = 1024 + 409 + 256 = 1689 Mi
 			name: "Python executor with pyspark memory",
 			app: &v1beta2.SparkApplication{
@@ -311,8 +303,8 @@ func TestExecutorPodResourceList(t *testing.T) {
 			expectMemoryMi: 1689,
 		},
 		{
-			// heap = 2g = 2048 Mi; explicit overhead = 256m = 256 Mi (factor not applied)
-			// off-heap = 512m = 512 Mi
+			// heap = 2g = 2048 Mi; explicit overhead = 256m = 256 Mi (factor and
+			// minimum overhead not applied); off-heap = 512m = 512 Mi
 			// total = 2048 + 256 + 512 = 2816 Mi
 			name: "JVM executor with explicit overhead and off-heap",
 			app: &v1beta2.SparkApplication{
@@ -403,10 +395,9 @@ func TestUnitlessMemoryValues(t *testing.T) {
 
 	t.Run("spark.memory.offHeap.size bare number treated as bytes", func(t *testing.T) {
 		// heap = 1g = 1024 MiB; overhead = 384 MiB (JVM floor)
-		// off-heap = 1024 bytes (NOT MiB) = 0 MiB when floored by bytesToMi
-		// total visible in MiB = (1024 + 384 + 0) = 1408 MiB
-		// But the raw bytes sum = 1408*1024*1024 + 1024 — bytesToMi floors, so still 1408 MiB.
-		// This test verifies the off-heap value is parsed as bytes (1024 bytes, not 1024 MiB).
+		// off-heap = 1024 bytes (NOT MiB), floored to 0 MiB as its own component
+		// total = 1024 + 384 + 0 = 1408 MiB
+		// This verifies the off-heap value is parsed as bytes, not as 1024 MiB.
 		app := &v1beta2.SparkApplication{
 			Spec: v1beta2.SparkApplicationSpec{
 				Type: v1beta2.SparkApplicationTypeJava,
@@ -424,13 +415,6 @@ func TestUnitlessMemoryValues(t *testing.T) {
 		}
 		rl, err := ExecutorPodResourceList(app)
 		require.NoError(t, err)
-		// 1024 MiB heap + 384 MiB overhead + 1024 bytes off-heap.
-		// bytesToMi floors: (1024+384)*1024*1024 + 1024 bytes = 1468006424 bytes
-		// 1468006424 / 1024 / 1024 = 1399 MiB (floors, not 1408)
-		// Wait — this tells us the off-heap is additive BEFORE the floor:
-		// total bytes = (1408 * 1024 * 1024) + 1024 = 1476396032 + 1024 = 1476397056
-		// 1476397056 / 1024 / 1024 = 1408 Mi (integer division: 1476397056/1048576 = 1408.0009...)
-		// So the result is still 1408 MiB — 1024 bytes is below the MiB floor.
 		expected := resource.MustParse("1408Mi")
 		actual := rl[corev1.ResourceMemory]
 		assert.Equal(t, expected.Value(), actual.Value(),
@@ -516,10 +500,7 @@ func TestDefaultHeapWhenMemoryOmitted(t *testing.T) {
 	t.Run("executor memory nil Python — default 1g heap with 0.4 factor", func(t *testing.T) {
 		// heap = 1 GiB = 1024 MiB
 		// factor = 0.4 (Python/non-JVM default)
-		// overhead = max(1024*1024*1024 * 0.4, 384*1024*1024)
-		//          = max(429496729.6 bytes, 402653184 bytes)
-		//   int64(429496729.6) = 429496729 bytes (truncated toward zero)
-		//   429496729 / 1024 / 1024 = 409 MiB
+		// overhead = max(int(1024 * 0.4), 384) = max(409, 384) = 409 MiB
 		// total = 1024 + 409 = 1433 MiB
 		app := &v1beta2.SparkApplication{
 			Spec: v1beta2.SparkApplicationSpec{
@@ -564,20 +545,16 @@ func TestDefaultHeapWhenMemoryOmitted(t *testing.T) {
 	})
 }
 
-// TestRoundingMatchesSpark verifies that our byte-level arithmetic produces the
-// same integer-MiB result as Spark's own formula for a case where the factor
+// TestRoundingMatchesSpark verifies that our MiB-level arithmetic produces the
+// same integer-MiB result as Spark's own formula for cases where the factor
 // product is non-integer MiB.
 //
-// Spark formula (Scala):  overhead = max((heapMiB * factor).toInt, 384)
+// Spark formula (Scala): overhead = max((heapMiB * factor).toInt, 384)
 //
-//	→ (4096 * 0.1).toInt = 409  (Scala truncates toward zero like int64 cast)
-//	→ max(409, 384) = 409 MiB; total = 4096 + 409 = 4505 MiB
+//	→ Scala's toInt truncates toward zero, like Go's int64 cast on a float64.
 //
-// Our formula (Go):
-//
-//	overheadBytes = int64(heapBytes * factor) = int64(4294967296 * 0.1)
-//	              = int64(429496729.6) = 429496729 bytes
-//	floor div:    429496729 / 1024 / 1024 = 409 MiB   ✓ matches Spark
+// Our formula (Go): overheadMiB = int64(float64(heapMiB) * factor), clamped to
+// the minimum overhead in MiB, then summed with the heap MiB.
 func TestRoundingMatchesSpark(t *testing.T) {
 	testCases := []struct {
 		name    string
@@ -604,9 +581,9 @@ func TestRoundingMatchesSpark(t *testing.T) {
 			wantTotalMi: 1433,
 		},
 		{
-			// heap=3g=3072 MiB, factor=0.1.  Non-integer: 3072*0.1=307.2
-			// Spark: (3072*0.1).toInt=307; total=3072+384=3456 (floor<384 so floor wins)
-			// wait: 307 < 384 so overhead=384; total=3072+384=3456 MiB
+			// heap=3g=3072 MiB, factor=0.1.  Non-integer product: 3072*0.1=307.2
+			// Spark: (3072*0.1).toInt=307; 307 < 384 so overhead=384
+			// total=3072+384=3456 MiB
 			name:        "3g JVM factor=0.1 below 384 floor",
 			memory:      "3g",
 			appType:     v1beta2.SparkApplicationTypeJava,

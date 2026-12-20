@@ -169,9 +169,7 @@ func TestEffectiveConfigPrecedence(t *testing.T) {
 		// sparkConf spark.kubernetes.memoryOverheadFactor=0.5 → factor = 0.5
 		// CRD MemoryOverheadFactor=0.1 (should be ignored)
 		// heap = 4g = 4096 MiB
-		// overhead = max(4096*1024*1024 * 0.5, 384*1024*1024)
-		//          = max(2147483648, 402653184) = 2147483648 bytes
-		//          = 2048 MiB
+		// overhead = max(int(4096 * 0.5), 384) = max(2048, 384) = 2048 MiB
 		// total = 4096 + 2048 = 6144 MiB
 		app := &v1beta2.SparkApplication{
 			Spec: v1beta2.SparkApplicationSpec{
@@ -490,9 +488,24 @@ func TestPerRoleOverheadFactor(t *testing.T) {
 		assertMemMi(t, app, 1408, "driver")
 	})
 
+	t.Run("memory omitted JVM executor — default 1g heap = 1408 MiB", func(t *testing.T) {
+		// heap = 1024 MiB (default); JVM factor 0.1
+		// overhead = max(int(1024 * 0.1), 384) = max(102, 384) = 384 MiB
+		// total = 1024 + 384 = 1408 MiB
+		app := &v1beta2.SparkApplication{
+			Spec: v1beta2.SparkApplicationSpec{
+				Type: v1beta2.SparkApplicationTypeJava,
+				Executor: v1beta2.ExecutorSpec{
+					SparkPodSpec: v1beta2.SparkPodSpec{Cores: ptr.To[int32](1)},
+				},
+			},
+		}
+		assertMemMi(t, app, 1408, "executor")
+	})
+
 	t.Run("memory omitted Python executor — default 1g heap = 1433 MiB", func(t *testing.T) {
 		// heap = 1024 MiB (default); Python factor 0.4
-		// overhead = int64(1024*1024*1024 * 0.4) bytes = 429496729 bytes → 409 MiB
+		// overhead = max(int(1024 * 0.4), 384) = max(409, 384) = 409 MiB
 		// total = 1024 + 409 = 1433 MiB
 		app := &v1beta2.SparkApplication{
 			Spec: v1beta2.SparkApplicationSpec{
@@ -559,9 +572,262 @@ func TestOverheadFactorValidation(t *testing.T) {
 				assert.Contains(t, err.Error(), tc.key,
 					"error should name the offending sparkConf key")
 			} else {
-				assert.Contains(t, err.Error(), "MemoryOverheadFactor",
-					"error should mention MemoryOverheadFactor")
+				assert.Contains(t, err.Error(), "spec.memoryOverheadFactor",
+					"error should mention spec.memoryOverheadFactor")
 			}
 		})
 	}
+}
+
+// TestPerComponentMiBRounding verifies that heap and overhead are each floored
+// to whole MiB before being summed, matching Spark, which reads every memory
+// conf as MiB via bytesConf(ByteUnit.MiB).
+func TestPerComponentMiBRounding(t *testing.T) {
+	assertMemMi := func(t *testing.T, app *v1beta2.SparkApplication, wantMi int64, role string) {
+		t.Helper()
+		var (
+			rl  corev1.ResourceList
+			err error
+		)
+		if role == "driver" {
+			rl, err = DriverPodResourceList(app)
+		} else {
+			rl, err = ExecutorPodResourceList(app)
+		}
+		require.NoError(t, err)
+		want := resource.MustParse(fmt.Sprintf("%dMi", wantMi))
+		got := rl[corev1.ResourceMemory]
+		assert.Equal(t, want.Value(), got.Value(),
+			"%s memory: got %s, want %dMi", role, got.String(), wantMi)
+	}
+
+	t.Run("reviewer example — non-whole-MiB heap and overhead both floor to 1408Mi", func(t *testing.T) {
+		// 1049088k = 1024 MiB + 522240 bytes → 1024 MiB heap
+		// 393728k = 384 MiB + 522240 bytes → 384 MiB overhead (explicit)
+		// total = 1024 + 384 = 1408 MiB. Flooring the byte sum instead would
+		// give 1409 MiB.
+		app := &v1beta2.SparkApplication{
+			Spec: v1beta2.SparkApplicationSpec{
+				Type: v1beta2.SparkApplicationTypeJava,
+				Executor: v1beta2.ExecutorSpec{
+					SparkPodSpec: v1beta2.SparkPodSpec{
+						Memory:         ptr.To("1049088k"),
+						MemoryOverhead: ptr.To("393728k"),
+						Cores:          ptr.To[int32](1),
+					},
+				},
+			},
+		}
+		assertMemMi(t, app, 1408, "executor")
+	})
+
+	t.Run("non-whole-MiB heap with factor-based overhead uses heap MiB", func(t *testing.T) {
+		// 1049088k floors to 1024 MiB heap; JVM factor 0.1
+		// overhead = max(int(1024 * 0.1), 384) = 384 MiB; total = 1408 MiB
+		app := &v1beta2.SparkApplication{
+			Spec: v1beta2.SparkApplicationSpec{
+				Type: v1beta2.SparkApplicationTypeJava,
+				Executor: v1beta2.ExecutorSpec{
+					SparkPodSpec: v1beta2.SparkPodSpec{
+						Memory: ptr.To("1049088k"),
+						Cores:  ptr.To[int32](1),
+					},
+				},
+			},
+		}
+		assertMemMi(t, app, 1408, "executor")
+	})
+
+	t.Run("non-whole-MiB heap with Python factor uses heap MiB", func(t *testing.T) {
+		// 1049088k floors to 1024 MiB heap; Python factor 0.4
+		// overhead = max(int(1024 * 0.4), 384) = 409 MiB; total = 1433 MiB
+		app := &v1beta2.SparkApplication{
+			Spec: v1beta2.SparkApplicationSpec{
+				Type: v1beta2.SparkApplicationTypePython,
+				Executor: v1beta2.ExecutorSpec{
+					SparkPodSpec: v1beta2.SparkPodSpec{
+						Memory: ptr.To("1049088k"),
+						Cores:  ptr.To[int32](1),
+					},
+				},
+			},
+		}
+		assertMemMi(t, app, 1433, "executor")
+	})
+
+	t.Run("non-whole-MiB overhead in sparkConf floors separately", func(t *testing.T) {
+		// heap = 2g = 2048 MiB; explicit sparkConf overhead 1049088k → 1024 MiB
+		// total = 2048 + 1024 = 3072 MiB
+		app := &v1beta2.SparkApplication{
+			Spec: v1beta2.SparkApplicationSpec{
+				Type: v1beta2.SparkApplicationTypeJava,
+				SparkConf: map[string]string{
+					common.SparkExecutorMemoryOverhead: "1049088k",
+				},
+				Executor: v1beta2.ExecutorSpec{
+					SparkPodSpec: v1beta2.SparkPodSpec{
+						Memory: ptr.To("2g"),
+						Cores:  ptr.To[int32](1),
+					},
+				},
+			},
+		}
+		assertMemMi(t, app, 3072, "executor")
+	})
+}
+
+// TestMinMemoryOverhead covers spark.driver.minMemoryOverhead and
+// spark.executor.minMemoryOverhead (Spark 4+, SPARK-47208), which only apply
+// when no explicit overhead is set.
+func TestMinMemoryOverhead(t *testing.T) {
+	assertMemMi := func(t *testing.T, app *v1beta2.SparkApplication, wantMi int64, role string) {
+		t.Helper()
+		var (
+			rl  corev1.ResourceList
+			err error
+		)
+		if role == "driver" {
+			rl, err = DriverPodResourceList(app)
+		} else {
+			rl, err = ExecutorPodResourceList(app)
+		}
+		require.NoError(t, err)
+		want := resource.MustParse(fmt.Sprintf("%dMi", wantMi))
+		got := rl[corev1.ResourceMemory]
+		assert.Equal(t, want.Value(), got.Value(),
+			"%s memory: got %s, want %dMi", role, got.String(), wantMi)
+	}
+
+	t.Run("executor minMemoryOverhead raises the overhead floor", func(t *testing.T) {
+		// heap = 1g = 1024 MiB; spark.executor.minMemoryOverhead=1g = 1024 MiB
+		// JVM factor 0.1 → int(1024*0.1)=102 < 1024 → overhead = 1024 MiB
+		// total = 1024 + 1024 = 2048 MiB
+		app := &v1beta2.SparkApplication{
+			Spec: v1beta2.SparkApplicationSpec{
+				Type: v1beta2.SparkApplicationTypeJava,
+				SparkConf: map[string]string{
+					common.SparkExecutorMinMemoryOverhead: "1g",
+				},
+				Executor: v1beta2.ExecutorSpec{
+					SparkPodSpec: v1beta2.SparkPodSpec{
+						Memory: ptr.To("1g"),
+						Cores:  ptr.To[int32](1),
+					},
+				},
+			},
+		}
+		assertMemMi(t, app, 2048, "executor")
+	})
+
+	t.Run("driver minMemoryOverhead raises the overhead floor", func(t *testing.T) {
+		// heap = 1g = 1024 MiB; spark.driver.minMemoryOverhead=1g = 1024 MiB
+		// total = 1024 + 1024 = 2048 MiB
+		app := &v1beta2.SparkApplication{
+			Spec: v1beta2.SparkApplicationSpec{
+				Type: v1beta2.SparkApplicationTypeJava,
+				SparkConf: map[string]string{
+					common.SparkDriverMinMemoryOverhead: "1g",
+				},
+				Driver: v1beta2.DriverSpec{
+					SparkPodSpec: v1beta2.SparkPodSpec{
+						Memory: ptr.To("1g"),
+						Cores:  ptr.To[int32](1),
+					},
+				},
+			},
+		}
+		assertMemMi(t, app, 2048, "driver")
+	})
+
+	t.Run("executor minMemoryOverhead does not leak into the driver", func(t *testing.T) {
+		// spark.executor.minMemoryOverhead=1g: executor overhead floor = 1024 MiB,
+		// driver keeps the default 384 MiB floor.
+		// executor total = 2048 MiB; driver total = 1408 MiB
+		app := &v1beta2.SparkApplication{
+			Spec: v1beta2.SparkApplicationSpec{
+				Type: v1beta2.SparkApplicationTypeJava,
+				SparkConf: map[string]string{
+					common.SparkExecutorMinMemoryOverhead: "1g",
+				},
+				Driver: v1beta2.DriverSpec{
+					SparkPodSpec: v1beta2.SparkPodSpec{
+						Memory: ptr.To("1g"),
+						Cores:  ptr.To[int32](1),
+					},
+				},
+				Executor: v1beta2.ExecutorSpec{
+					SparkPodSpec: v1beta2.SparkPodSpec{
+						Memory: ptr.To("1g"),
+						Cores:  ptr.To[int32](1),
+					},
+				},
+			},
+		}
+		assertMemMi(t, app, 2048, "executor")
+		assertMemMi(t, app, 1408, "driver")
+	})
+
+	t.Run("bare-number minMemoryOverhead means MiB", func(t *testing.T) {
+		// heap = 1g = 1024 MiB; minMemoryOverhead = "512" = 512 MiB
+		// JVM factor 0.1 → int(1024*0.1)=102 < 512 → overhead = 512 MiB
+		// total = 1024 + 512 = 1536 MiB
+		app := &v1beta2.SparkApplication{
+			Spec: v1beta2.SparkApplicationSpec{
+				Type: v1beta2.SparkApplicationTypeJava,
+				SparkConf: map[string]string{
+					common.SparkExecutorMinMemoryOverhead: "512",
+				},
+				Executor: v1beta2.ExecutorSpec{
+					SparkPodSpec: v1beta2.SparkPodSpec{
+						Memory: ptr.To("1g"),
+						Cores:  ptr.To[int32](1),
+					},
+				},
+			},
+		}
+		assertMemMi(t, app, 1536, "executor")
+	})
+
+	t.Run("explicit overhead ignores the minimum", func(t *testing.T) {
+		// heap = 1g = 1024 MiB; explicit overhead = 256m = 256 MiB is used as-is,
+		// spark.executor.minMemoryOverhead=1g is not applied to explicit values.
+		// total = 1024 + 256 = 1280 MiB
+		app := &v1beta2.SparkApplication{
+			Spec: v1beta2.SparkApplicationSpec{
+				Type: v1beta2.SparkApplicationTypeJava,
+				SparkConf: map[string]string{
+					common.SparkExecutorMinMemoryOverhead: "1g",
+				},
+				Executor: v1beta2.ExecutorSpec{
+					SparkPodSpec: v1beta2.SparkPodSpec{
+						Memory:         ptr.To("1g"),
+						MemoryOverhead: ptr.To("256m"),
+						Cores:          ptr.To[int32](1),
+					},
+				},
+			},
+		}
+		assertMemMi(t, app, 1280, "executor")
+	})
+
+	t.Run("invalid minMemoryOverhead returns error naming the key", func(t *testing.T) {
+		app := &v1beta2.SparkApplication{
+			Spec: v1beta2.SparkApplicationSpec{
+				Type: v1beta2.SparkApplicationTypeJava,
+				SparkConf: map[string]string{
+					common.SparkExecutorMinMemoryOverhead: "not-a-number",
+				},
+				Executor: v1beta2.ExecutorSpec{
+					SparkPodSpec: v1beta2.SparkPodSpec{
+						Memory: ptr.To("1g"),
+						Cores:  ptr.To[int32](1),
+					},
+				},
+			},
+		}
+		_, err := ExecutorPodResourceList(app)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), common.SparkExecutorMinMemoryOverhead,
+			"error should name the offending key")
+	})
 }

@@ -24,43 +24,121 @@ import (
 	"github.com/kubeflow/spark-operator/v2/api/v1beta2"
 )
 
-func TestBytesToMi(t *testing.T) {
+func TestFormatMi(t *testing.T) {
 	testCases := []struct {
 		input    int64
 		expected string
 	}{
-		{(2 * 1024 * 1024) - 1, "1Mi"},
-		{2 * 1024 * 1024, "2Mi"},
-		{(1024 * 1024 * 1024) - 1, "1023Mi"},
-		{1024 * 1024 * 1024, "1024Mi"},
+		{0, "0Mi"},
+		{1, "1Mi"},
+		{512, "512Mi"},
+		{1408, "1408Mi"},
+		{1024 * 1024, "1048576Mi"},
 	}
 
 	for _, tc := range testCases {
-		assert.Equal(t, tc.expected, bytesToMi(tc.input))
+		assert.Equal(t, tc.expected, formatMi(tc.input))
 	}
 }
 
-func TestSparkOffHeapMemoryBytes(t *testing.T) {
+func TestExecutorPysparkMemoryMiB(t *testing.T) {
+	testCases := []struct {
+		name      string
+		appType   v1beta2.SparkApplicationType
+		sparkConf map[string]string
+		wantMiB   int64
+		wantErr   bool
+	}{
+		{
+			name:    "non-python type returns zero",
+			appType: v1beta2.SparkApplicationTypeJava,
+			sparkConf: map[string]string{
+				"spark.executor.pyspark.memory": "256m",
+			},
+			wantMiB: 0,
+		},
+		{
+			name:      "key absent returns zero",
+			appType:   v1beta2.SparkApplicationTypePython,
+			sparkConf: map[string]string{},
+			wantMiB:   0,
+		},
+		{
+			name:    "whole MiB value",
+			appType: v1beta2.SparkApplicationTypePython,
+			sparkConf: map[string]string{
+				"spark.executor.pyspark.memory": "256m",
+			},
+			wantMiB: 256,
+		},
+		{
+			// 1049088k = 1024 MiB + 522240 bytes: floored to 1024 MiB on its own,
+			// matching Spark's MiB read of the conf.
+			name:    "non-whole MiB value floored to whole MiB",
+			appType: v1beta2.SparkApplicationTypePython,
+			sparkConf: map[string]string{
+				"spark.executor.pyspark.memory": "1049088k",
+			},
+			wantMiB: 1024,
+		},
+		{
+			name:    "bare number means MiB",
+			appType: v1beta2.SparkApplicationTypePython,
+			sparkConf: map[string]string{
+				"spark.executor.pyspark.memory": "512",
+			},
+			wantMiB: 512,
+		},
+		{
+			name:    "invalid value returns error",
+			appType: v1beta2.SparkApplicationTypePython,
+			sparkConf: map[string]string{
+				"spark.executor.pyspark.memory": "not-a-number",
+			},
+			wantErr: true,
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			app := &v1beta2.SparkApplication{
+				Spec: v1beta2.SparkApplicationSpec{
+					Type:      tc.appType,
+					SparkConf: tc.sparkConf,
+				},
+			}
+			got, err := executorPysparkMemoryMiB(app)
+			if tc.wantErr {
+				assert.Error(t, err)
+			} else {
+				assert.NoError(t, err)
+				assert.Equal(t, tc.wantMiB, got)
+			}
+		})
+	}
+}
+
+func TestSparkOffHeapMemoryMiB(t *testing.T) {
 	testCases := []struct {
 		name      string
 		sparkConf map[string]string
-		wantBytes int64
+		wantMiB   int64
 		wantErr   bool
 	}{
 		{
 			name:      "key absent returns zero",
 			sparkConf: map[string]string{},
-			wantBytes: 0,
+			wantMiB:   0,
 		},
 		{
 			name:      "enabled=false returns zero",
 			sparkConf: map[string]string{"spark.memory.offHeap.enabled": "false"},
-			wantBytes: 0,
+			wantMiB:   0,
 		},
 		{
 			name:      "enabled=FALSE returns zero",
 			sparkConf: map[string]string{"spark.memory.offHeap.enabled": "FALSE"},
-			wantBytes: 0,
+			wantMiB:   0,
 		},
 		{
 			name:      "invalid boolean returns error",
@@ -70,7 +148,7 @@ func TestSparkOffHeapMemoryBytes(t *testing.T) {
 		{
 			name:      "enabled=true size absent returns zero",
 			sparkConf: map[string]string{"spark.memory.offHeap.enabled": "true"},
-			wantBytes: 0,
+			wantMiB:   0,
 		},
 		{
 			name: "enabled=true size in bytes",
@@ -78,7 +156,7 @@ func TestSparkOffHeapMemoryBytes(t *testing.T) {
 				"spark.memory.offHeap.enabled": "true",
 				"spark.memory.offHeap.size":    "536870912",
 			},
-			wantBytes: 536870912,
+			wantMiB: 512,
 		},
 		{
 			name: "enabled=TRUE size with suffix",
@@ -86,7 +164,24 @@ func TestSparkOffHeapMemoryBytes(t *testing.T) {
 				"spark.memory.offHeap.enabled": "TRUE",
 				"spark.memory.offHeap.size":    "512m",
 			},
-			wantBytes: 512 * 1024 * 1024,
+			wantMiB: 512,
+		},
+		{
+			// 1049088k = 1024 MiB + 522240 bytes: floored to 1024 MiB on its own.
+			name: "non-whole MiB size floored to whole MiB",
+			sparkConf: map[string]string{
+				"spark.memory.offHeap.enabled": "true",
+				"spark.memory.offHeap.size":    "1049088k",
+			},
+			wantMiB: 1024,
+		},
+		{
+			name: "size below one MiB floors to zero",
+			sparkConf: map[string]string{
+				"spark.memory.offHeap.enabled": "true",
+				"spark.memory.offHeap.size":    "1024", // 1024 bytes
+			},
+			wantMiB: 0,
 		},
 	}
 
@@ -97,12 +192,12 @@ func TestSparkOffHeapMemoryBytes(t *testing.T) {
 					SparkConf: tc.sparkConf,
 				},
 			}
-			got, err := sparkOffHeapMemoryBytes(app)
+			got, err := sparkOffHeapMemoryMiB(app)
 			if tc.wantErr {
 				assert.Error(t, err)
 			} else {
 				assert.NoError(t, err)
-				assert.Equal(t, tc.wantBytes, got)
+				assert.Equal(t, tc.wantMiB, got)
 			}
 		})
 	}
