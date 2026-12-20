@@ -20,6 +20,7 @@ import (
 	"context"
 	"fmt"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -319,8 +320,12 @@ func (r *Reconciler) shouldStartNextRun(scheduledApp *v1beta2.ScheduledSparkAppl
 	case v1beta2.ConcurrencyAllow:
 		return true, nil
 	case v1beta2.ConcurrencyForbid:
+		// Scheduled runs have an owner reference without the controller flag.
+		isCurrentSchedule := func(owner metav1.OwnerReference) bool {
+			return owner.UID == scheduledApp.UID
+		}
 		for _, app := range apps {
-			if !r.hasLastRunFinished(app) {
+			if !r.hasLastRunFinished(app) && slices.ContainsFunc(app.OwnerReferences, isCurrentSchedule) {
 				return false, nil
 			}
 		}
@@ -425,7 +430,7 @@ func (r *Reconciler) updateScheduledSparkApplicationStatus(ctx context.Context, 
 	return nil
 }
 
-// listSparkApplications lists SparkApplications that are owned by the given ScheduledSparkApplication and sort them by decreasing order of creation timestamp.
+// listSparkApplications lists SparkApplications with the schedule's name label in its namespace.
 func (r *Reconciler) listSparkApplications(app *v1beta2.ScheduledSparkApplication) ([]*v1beta2.SparkApplication, error) {
 	set := labels.Set{common.LabelScheduledSparkAppName: app.Name}
 	appList := &v1beta2.SparkApplicationList{}
