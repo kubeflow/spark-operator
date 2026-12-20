@@ -40,43 +40,6 @@ import (
 	"github.com/kubeflow/spark-operator/v2/pkg/common"
 )
 
-var _ = Describe("Forbid concurrency policy", func() {
-	It("waits for an older active run even when the most recent run has completed", func() {
-		ctx := context.Background()
-		schedule := &v1beta2.ScheduledSparkApplication{
-			ObjectMeta: metav1.ObjectMeta{Name: "schedule", Namespace: "default"},
-			Spec:       v1beta2.ScheduledSparkApplicationSpec{ConcurrencyPolicy: v1beta2.ConcurrencyForbid},
-		}
-		now := time.Now()
-		older := &v1beta2.SparkApplication{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:              "older",
-				Namespace:         schedule.Namespace,
-				CreationTimestamp: metav1.NewTime(now.Add(-time.Minute)),
-				Labels:            map[string]string{common.LabelScheduledSparkAppName: schedule.Name},
-			},
-			Status: v1beta2.SparkApplicationStatus{
-				AppState: v1beta2.ApplicationState{State: v1beta2.ApplicationStateRunning},
-			},
-		}
-		newer := older.DeepCopy()
-		newer.Name = "newer"
-		newer.CreationTimestamp = metav1.NewTime(now)
-		newer.Status.AppState.State = v1beta2.ApplicationStateCompleted
-		kubeClient := fake.NewClientBuilder().WithScheme(k8sClient.Scheme()).WithObjects(older, newer).Build()
-		r := &Reconciler{client: kubeClient}
-
-		allowed, err := r.shouldStartNextRun(schedule)
-		Expect(err).NotTo(HaveOccurred())
-		Expect(allowed).To(BeFalse())
-
-		Expect(kubeClient.Delete(ctx, older)).To(Succeed())
-		allowed, err = r.shouldStartNextRun(schedule)
-		Expect(err).NotTo(HaveOccurred())
-		Expect(allowed).To(BeTrue())
-	})
-})
-
 var _ = Describe("ScheduledSparkApplication Controller", func() {
 	Context("When reconciling a resource", func() {
 		const resourceName = "test-resource"
@@ -529,5 +492,67 @@ var _ = Describe("ScheduledSparkApplication history cleanup", func() {
 			}).Build()
 		r := &Reconciler{client: kubeClient}
 		Expect(r.checkAndUpdatePastRuns(ctx, schedule)).To(MatchError(deleteErr))
+	})
+})
+
+var _ = Describe("ScheduledSparkApplication concurrency policy", func() {
+	var (
+		schedule     *v1beta2.ScheduledSparkApplication
+		older, newer *v1beta2.SparkApplication
+	)
+
+	BeforeEach(func() {
+		schedule = &v1beta2.ScheduledSparkApplication{
+			ObjectMeta: metav1.ObjectMeta{Name: "schedule", Namespace: "default"},
+		}
+		now := time.Now()
+		older = &v1beta2.SparkApplication{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:              "run-1",
+				Namespace:         schedule.Namespace,
+				CreationTimestamp: metav1.NewTime(now.Add(-time.Minute)),
+				Labels:            map[string]string{common.LabelScheduledSparkAppName: schedule.Name},
+			},
+			Status: v1beta2.SparkApplicationStatus{
+				AppState: v1beta2.ApplicationState{State: v1beta2.ApplicationStateRunning},
+			},
+		}
+		newer = older.DeepCopy()
+		newer.Name = "run-2"
+		newer.CreationTimestamp = metav1.NewTime(now)
+	})
+
+	Context("Forbid", func() {
+		It("waits for an older active run even when the most recent run has completed", func(ctx SpecContext) {
+			schedule.Spec.ConcurrencyPolicy = v1beta2.ConcurrencyForbid
+			newer.Status.AppState.State = v1beta2.ApplicationStateCompleted
+			kubeClient := fake.NewClientBuilder().WithScheme(k8sClient.Scheme()).WithObjects(older, newer).Build()
+			r := &Reconciler{client: kubeClient}
+
+			allowed, err := r.shouldStartNextRun(schedule)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(allowed).To(BeFalse())
+
+			Expect(kubeClient.Delete(ctx, older)).To(Succeed())
+			allowed, err = r.shouldStartNextRun(schedule)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(allowed).To(BeTrue())
+		})
+	})
+
+	Context("Replace", func() {
+		It("kills the most recent unfinished run", func(ctx SpecContext) {
+			schedule.Spec.ConcurrencyPolicy = v1beta2.ConcurrencyReplace
+			kubeClient := fake.NewClientBuilder().WithScheme(k8sClient.Scheme()).WithObjects(older, newer).Build()
+			r := &Reconciler{client: kubeClient}
+
+			allowed, err := r.shouldStartNextRun(schedule)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(allowed).To(BeTrue())
+
+			err = kubeClient.Get(ctx, client.ObjectKeyFromObject(newer), &v1beta2.SparkApplication{})
+			Expect(errors.IsNotFound(err)).To(BeTrue())
+			Expect(kubeClient.Get(ctx, client.ObjectKeyFromObject(older), &v1beta2.SparkApplication{})).To(Succeed())
+		})
 	})
 })
