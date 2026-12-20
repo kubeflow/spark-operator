@@ -847,5 +847,75 @@ var _ = Describe("GetInitialExecutorNumber", func() {
 			}},
 			int32(10),
 		),
+
+		// --- effectiveDynamicAllocationEnabled: spec disabled + sparkConf true ---
+
+		// spec.DynamicAllocation.Enabled=false + sparkConf true: sparkConf wins (CRD does not
+		// emit spark.dynamicAllocation.enabled, so the sparkConf value reaches Spark).
+		Entry("spec disabled + sparkConf true: sparkConf enables dynamic allocation",
+			&v1beta2.SparkApplication{Spec: v1beta2.SparkApplicationSpec{
+				DynamicAllocation: &v1beta2.DynamicAllocation{
+					Enabled:      false,
+					MinExecutors: ptr.To[int32](2),
+				},
+				SparkConf: map[string]string{
+					common.SparkDynamicAllocationEnabled:      "true",
+					common.SparkDynamicAllocationMinExecutors: "2",
+				},
+			}},
+			int32(2),
+		),
+
+		// spec enabled + sparkConf false: CRD wins, dynamic allocation is active.
+		Entry("spec enabled + sparkConf false: CRD wins, dynamic allocation active",
+			&v1beta2.SparkApplication{Spec: v1beta2.SparkApplicationSpec{
+				DynamicAllocation: &v1beta2.DynamicAllocation{
+					Enabled:          true,
+					MinExecutors:     ptr.To[int32](1),
+					InitialExecutors: ptr.To[int32](3),
+				},
+				SparkConf: map[string]string{
+					common.SparkDynamicAllocationEnabled: "false",
+				},
+			}},
+			int32(3),
+		),
+
+		// spec nil + sparkConf "False": "False" parses to false, dynamic allocation off.
+		Entry("spec nil + sparkConf False: dynamic allocation disabled, default 2",
+			&v1beta2.SparkApplication{Spec: v1beta2.SparkApplicationSpec{
+				SparkConf: map[string]string{
+					common.SparkDynamicAllocationEnabled: "False",
+				},
+			}},
+			int32(2),
+		),
+
+		// Neither spec nor sparkConf: dynamic allocation disabled, default 2.
+		Entry("neither spec nor sparkConf: dynamic allocation disabled, default 2",
+			&v1beta2.SparkApplication{Spec: v1beta2.SparkApplicationSpec{}},
+			int32(2),
+		),
+
+		// --- Whitespace trimming in sparkConfInt32 ---
+
+		// Padded sparkConf values must be trimmed before parsing.
+		Entry("padded sparkConf instances \" 5 \": trimmed and parsed correctly",
+			&v1beta2.SparkApplication{Spec: v1beta2.SparkApplicationSpec{
+				SparkConf: map[string]string{
+					common.SparkExecutorInstances: " 5 ",
+				},
+			}},
+			int32(5),
+		),
+		Entry("padded sparkConf dynamic allocation \" true \" enables dynamic allocation",
+			&v1beta2.SparkApplication{Spec: v1beta2.SparkApplicationSpec{
+				SparkConf: map[string]string{
+					common.SparkDynamicAllocationEnabled:      " true ",
+					common.SparkDynamicAllocationMinExecutors: " 4 ",
+				},
+			}},
+			int32(4),
+		),
 	)
 })

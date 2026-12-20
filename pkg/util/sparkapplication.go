@@ -517,11 +517,31 @@ func sparkConfInt32(app *v1beta2.SparkApplication, key string) (int32, bool) {
 	if !found {
 		return 0, false
 	}
-	v, err := strconv.ParseInt(raw, 10, 32)
+	v, err := strconv.ParseInt(strings.TrimSpace(raw), 10, 32)
 	if err != nil || v < 0 {
 		return 0, false
 	}
 	return int32(v), true
+}
+
+// effectiveDynamicAllocationEnabled mirrors how spark-submit decides whether dynamic
+// allocation is active. The CRD Enabled=true field always wins (dynamicAllocationOption
+// emits its --conf after sparkConfOption, so it is last-wins at the Spark level too).
+// When the CRD does not set Enabled=true the sparkConf value governs. An unparsable
+// sparkConf value is treated as false; Spark would reject the app at submit time anyway.
+func effectiveDynamicAllocationEnabled(app *v1beta2.SparkApplication) bool {
+	if app.Spec.DynamicAllocation != nil && app.Spec.DynamicAllocation.Enabled {
+		return true
+	}
+	val, ok := app.Spec.SparkConf[common.SparkDynamicAllocationEnabled]
+	if !ok {
+		return false
+	}
+	enabled, err := ParseSparkBoolean(val)
+	if err != nil {
+		return false
+	}
+	return enabled
 }
 
 // GetInitialExecutorNumber calculates the initial number of executor pods that will be
@@ -557,7 +577,7 @@ func GetInitialExecutorNumber(app *v1beta2.SparkApplication) int32 {
 		instancesSet = true
 	}
 
-	if !IsDynamicAllocationEnabled(app) {
+	if !effectiveDynamicAllocationEnabled(app) {
 		if instancesSet {
 			return max(0, instances)
 		}
