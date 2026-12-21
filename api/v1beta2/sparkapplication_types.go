@@ -117,9 +117,11 @@ type SparkApplicationSpec struct {
 	// FailureRetries is the number of times to retry a failed application before giving up.
 	// This is best effort and actual retry attempts can be >= the value specified.
 	// +optional
+	// Deprecated: this field has no effect. Retries are controlled by RestartPolicy.
 	FailureRetries *int32 `json:"failureRetries,omitempty"`
 	// RetryInterval is the unit of intervals in seconds between submission retries.
 	// +optional
+	// Deprecated: this field has no effect. Retry timing is controlled by RestartPolicy.
 	RetryInterval *int64 `json:"retryInterval,omitempty"`
 	// This sets the major Python version of the docker
 	// image used to run the driver and executor containers. Can either be 2 or 3, default 2.
