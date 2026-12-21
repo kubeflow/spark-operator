@@ -59,6 +59,8 @@ func (v *SparkApplicationValidator) ValidateCreate(ctx context.Context, app *v1b
 	if app == nil {
 		return nil, nil
 	}
+	warnings = deprecatedSpecWarnings(&app.Spec, field.NewPath("spec"))
+
 
 	logger := log.FromContext(ctx)
 	logger.Info("Validating SparkApplication create", "state", util.GetApplicationState(app))
@@ -80,7 +82,7 @@ func (v *SparkApplicationValidator) ValidateCreate(ctx context.Context, app *v1b
 		}
 	}
 
-	return nil, nil
+	return warnings, nil
 }
 
 // ValidateUpdate implements admission.Validator.
@@ -88,6 +90,8 @@ func (v *SparkApplicationValidator) ValidateUpdate(ctx context.Context, oldApp *
 	if oldApp == nil || newApp == nil {
 		return nil, nil
 	}
+	warnings = deprecatedSpecWarnings(&newApp.Spec, field.NewPath("spec"))
+
 
 	logger := log.FromContext(ctx)
 	logger.Info("Validating SparkApplication update", "state", util.GetApplicationState(newApp))
@@ -117,7 +121,7 @@ func (v *SparkApplicationValidator) ValidateUpdate(ctx context.Context, oldApp *
 		}
 	}
 
-	return nil, nil
+	return warnings, nil
 }
 
 // ValidateDelete implements admission.Validator.

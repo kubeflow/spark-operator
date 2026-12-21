@@ -48,6 +48,8 @@ func (v *ScheduledSparkApplicationValidator) ValidateCreate(ctx context.Context,
 	if app == nil {
 		return nil, nil
 	}
+	warnings = deprecatedSpecWarnings(&app.Spec.Template, field.NewPath("spec", "template"))
+
 
 	logger := log.FromContext(ctx)
 	logger.Info("Validating ScheduledSparkApplication create")
@@ -61,7 +63,7 @@ func (v *ScheduledSparkApplicationValidator) ValidateCreate(ctx context.Context,
 	if err := v.validate(app); err != nil {
 		return nil, err
 	}
-	return nil, nil
+	return warnings, nil
 }
 
 // ValidateUpdate implements admission.Validator.
@@ -69,6 +71,8 @@ func (v *ScheduledSparkApplicationValidator) ValidateUpdate(ctx context.Context,
 	if oldApp == nil || newApp == nil {
 		return nil, nil
 	}
+	warnings = deprecatedSpecWarnings(&newApp.Spec.Template, field.NewPath("spec", "template"))
+
 
 	logger := log.FromContext(ctx)
 	logger.Info("Validating ScheduledSparkApplication update")
@@ -89,7 +93,7 @@ func (v *ScheduledSparkApplicationValidator) ValidateUpdate(ctx context.Context,
 	if err := v.validate(newApp); err != nil {
 		return nil, err
 	}
-	return nil, nil
+	return warnings, nil
 }
 
 // ValidateDelete implements admission.Validator.
