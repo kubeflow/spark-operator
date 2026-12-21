@@ -216,7 +216,7 @@ func TestSetSparkApplicationDefaultsExecutorSpecDefaults(t *testing.T) {
 	app = &SparkApplication{
 		Spec: SparkApplicationSpec{
 			SparkConf: map[string]string{
-				"spark.dynamicallocation.enabled": "true",
+				"spark.dynamicAllocation.enabled": "true",
 			},
 		},
 	}
