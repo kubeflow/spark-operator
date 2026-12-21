@@ -107,7 +107,10 @@ func (v *ScheduledSparkApplicationValidator) validate(app *v1beta2.ScheduledSpar
 	if err := validateSparkConf(app.Spec.Template.SparkConf, app.Namespace); err != nil {
 		return err
 	}
-	return validateConfigMaps(&app.Spec.Template, field.NewPath("spec", "template"))
+	if err := validateConfigMaps(&app.Spec.Template, field.NewPath("spec", "template")); err != nil {
+		return err
+	}
+	return validateGPU(&app.Spec.Template, field.NewPath("spec", "template"))
 }
 
 // validateName ensures the ScheduledSparkApplication metadata.name, when combined with suffixes,

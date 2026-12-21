@@ -71,7 +71,7 @@ linters:
       # exclude staticcheck SA1019 for client deploy mode until they are removed, see #3253.
       - linters:
           - staticcheck
-        text: "SA1019: v1beta2.DeployMode(InCluster)?Client is deprecated"
+        text: "SA1019: .*v1beta2\\.DeployMode(InCluster)?Client is deprecated"
 
 issues:
   # Maximum issues count per one linter.

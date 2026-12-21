@@ -130,3 +130,38 @@ tests:
       - equal:
           path: spec.duration
           value: 8760h
+
+  - it: Should use `namespaceOverride` for the Certificate namespace and DNS names
+    capabilities:
+      apiVersions:
+        - cert-manager.io/v1/Certificate
+        - cert-manager.io/v1/Issuer
+    set:
+      namespaceOverride: spark-operator-system
+      certManager:
+        enable: true
+    asserts:
+      - equal:
+          path: metadata.namespace
+          value: spark-operator-system
+      - contains:
+          path: spec.dnsNames
+          content: spark-operator-webhook-svc.spark-operator-system.svc
+      - contains:
+          path: spec.dnsNames
+          content: spark-operator-webhook-svc.spark-operator-system.svc.cluster.local
+
+  - it: Should not set `commonName`
+    capabilities:
+      apiVersions:
+        - cert-manager.io/v1/Certificate
+        - cert-manager.io/v1/Issuer
+    set:
+      certManager:
+        enable: true
+    asserts:
+      - notExists:
+          path: spec.commonName
+      - contains:
+          path: spec.dnsNames
+          content: spark-operator-webhook-svc.spark-operator.svc

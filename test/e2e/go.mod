@@ -2,7 +2,7 @@ module github.com/kubeflow/spark-operator/v2/test/e2e
 
 go 1.26.0
 
-toolchain go1.26.10
+toolchain go1.26.11
 
 require (
 	github.com/kubeflow/spark-operator/v2 v2.0.0

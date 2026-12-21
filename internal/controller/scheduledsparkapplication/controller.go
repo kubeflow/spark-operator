@@ -279,12 +279,11 @@ func (r *Reconciler) createSparkApplication(
 	scheduledApp *v1beta2.ScheduledSparkApplication,
 	t time.Time,
 ) (*v1beta2.SparkApplication, error) {
-	labels := map[string]string{
-		common.LabelScheduledSparkAppName: scheduledApp.Name,
-	}
+	labels := make(map[string]string, len(scheduledApp.Labels)+1)
 	for key, value := range scheduledApp.Labels {
 		labels[key] = value
 	}
+	labels[common.LabelScheduledSparkAppName] = scheduledApp.Name
 	app := &v1beta2.SparkApplication{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      fmt.Sprintf("%s-%s", scheduledApp.Name, formatTimestamp(t, r.options.TimestampPrecision)),
@@ -388,7 +387,7 @@ func (r *Reconciler) checkAndUpdatePastRuns(ctx context.Context, scheduledApp *v
 		scheduledApp.Status.PastSuccessfulRunNames = append(scheduledApp.Status.PastSuccessfulRunNames, app.Name)
 	}
 	for _, app := range toDelete {
-		if err := r.client.Delete(ctx, app, client.GracePeriodSeconds(0)); err != nil {
+		if err := client.IgnoreNotFound(r.client.Delete(ctx, app, client.GracePeriodSeconds(0))); err != nil {
 			return err
 		}
 	}
@@ -403,7 +402,7 @@ func (r *Reconciler) checkAndUpdatePastRuns(ctx context.Context, scheduledApp *v
 		scheduledApp.Status.PastFailedRunNames = append(scheduledApp.Status.PastFailedRunNames, app.Name)
 	}
 	for _, app := range toDelete {
-		if err := r.client.Delete(ctx, app, client.GracePeriodSeconds(0)); err != nil {
+		if err := client.IgnoreNotFound(r.client.Delete(ctx, app, client.GracePeriodSeconds(0))); err != nil {
 			return err
 		}
 	}

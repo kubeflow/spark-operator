@@ -488,12 +488,12 @@ func GetDriverRequestResource(app *v1beta2.SparkApplication) corev1.ResourceList
 
 	// Memory + MemoryOverhead correspond to driver's memory request
 	if app.Spec.Driver.Memory != nil {
-		if value, err := resource.ParseQuantity(*app.Spec.Driver.Memory); err == nil {
+		if value, err := resource.ParseQuantity(ConvertJavaMemoryStringToK8sMemoryString(*app.Spec.Driver.Memory)); err == nil {
 			minResource[corev1.ResourceMemory] = value
 		}
 	}
 	if app.Spec.Driver.MemoryOverhead != nil {
-		if value, err := resource.ParseQuantity(*app.Spec.Driver.MemoryOverhead); err == nil {
+		if value, err := resource.ParseQuantity(ConvertJavaMemoryStringToK8sMemoryString(*app.Spec.Driver.MemoryOverhead)); err == nil {
 			if existing, ok := minResource[corev1.ResourceMemory]; ok {
 				existing.Add(value)
 				minResource[corev1.ResourceMemory] = existing
@@ -535,12 +535,12 @@ func GetExecutorRequestResource(app *v1beta2.SparkApplication) corev1.ResourceLi
 
 	// Memory + MemoryOverhead correspond to executor's memory request
 	if app.Spec.Executor.Memory != nil {
-		if value, err := resource.ParseQuantity(*app.Spec.Executor.Memory); err == nil {
+		if value, err := resource.ParseQuantity(ConvertJavaMemoryStringToK8sMemoryString(*app.Spec.Executor.Memory)); err == nil {
 			minResource[corev1.ResourceMemory] = value
 		}
 	}
 	if app.Spec.Executor.MemoryOverhead != nil {
-		if value, err := resource.ParseQuantity(*app.Spec.Executor.MemoryOverhead); err == nil {
+		if value, err := resource.ParseQuantity(ConvertJavaMemoryStringToK8sMemoryString(*app.Spec.Executor.MemoryOverhead)); err == nil {
 			if existing, ok := minResource[corev1.ResourceMemory]; ok {
 				existing.Add(value)
 				minResource[corev1.ResourceMemory] = existing
@@ -591,6 +591,12 @@ func IsDynamicAllocationEnabled(app *v1beta2.SparkApplication) bool {
 	}
 	dynamicAllocationConfVal, _ := strconv.ParseBool(app.Spec.SparkConf[common.SparkDynamicAllocationEnabled])
 	return dynamicAllocationConfVal
+}
+
+// IsJVMApp returns whether the application runs on the JVM, that is, whether its type is Java or Scala.
+// Spark applies a smaller default memory overhead factor to JVM applications than to Python and R ones.
+func IsJVMApp(app *v1beta2.SparkApplication) bool {
+	return app.Spec.Type == v1beta2.SparkApplicationTypeJava || app.Spec.Type == v1beta2.SparkApplicationTypeScala
 }
 
 // ApplyDefaultDriverServiceAccount returns a SparkApplication whose driver service account is
