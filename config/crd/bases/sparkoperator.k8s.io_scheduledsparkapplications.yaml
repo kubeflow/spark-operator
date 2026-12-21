@@ -11082,6 +11082,7 @@ spec:
                     description: |-
                       FailureRetries is the number of times to retry a failed application before giving up.
                       This is best effort and actual retry attempts can be >= the value specified.
+
                       Deprecated: this field has no effect. Retries are controlled by RestartPolicy.
                     format: int32
                     type: integer
@@ -11270,6 +11271,7 @@ spec:
                   retryInterval:
                     description: |-
                       RetryInterval is the unit of intervals in seconds between submission retries.
+
                       Deprecated: this field has no effect. Retry timing is controlled by RestartPolicy.
                     format: int64
                     type: integer

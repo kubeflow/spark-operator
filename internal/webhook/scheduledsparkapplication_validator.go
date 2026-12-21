@@ -50,7 +50,6 @@ func (v *ScheduledSparkApplicationValidator) ValidateCreate(ctx context.Context,
 	}
 	warnings = deprecatedSpecWarnings(&app.Spec.Template, field.NewPath("spec", "template"))
 
-
 	logger := log.FromContext(ctx)
 	logger.Info("Validating ScheduledSparkApplication create")
 	// Validate metadata.name early to prevent downstream Service creation failures
@@ -72,7 +71,6 @@ func (v *ScheduledSparkApplicationValidator) ValidateUpdate(ctx context.Context,
 		return nil, nil
 	}
 	warnings = deprecatedSpecWarnings(&newApp.Spec.Template, field.NewPath("spec", "template"))
-
 
 	logger := log.FromContext(ctx)
 	logger.Info("Validating ScheduledSparkApplication update")

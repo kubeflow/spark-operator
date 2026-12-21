@@ -61,7 +61,6 @@ func (v *SparkApplicationValidator) ValidateCreate(ctx context.Context, app *v1b
 	}
 	warnings = deprecatedSpecWarnings(&app.Spec, field.NewPath("spec"))
 
-
 	logger := log.FromContext(ctx)
 	logger.Info("Validating SparkApplication create", "state", util.GetApplicationState(app))
 
@@ -91,7 +90,6 @@ func (v *SparkApplicationValidator) ValidateUpdate(ctx context.Context, oldApp *
 		return nil, nil
 	}
 	warnings = deprecatedSpecWarnings(&newApp.Spec, field.NewPath("spec"))
-
 
 	logger := log.FromContext(ctx)
 	logger.Info("Validating SparkApplication update", "state", util.GetApplicationState(newApp))
