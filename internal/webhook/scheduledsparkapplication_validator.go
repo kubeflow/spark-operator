@@ -79,9 +79,10 @@ func (v *ScheduledSparkApplicationValidator) ValidateUpdate(ctx context.Context,
 		return nil, err
 	}
 
-	// Skip validating when spec does not change.
+	// Skip validating when spec does not change. The deprecation warnings are
+	// about fields that are still set, so they are returned either way.
 	if equality.Semantic.DeepEqual(oldApp.Spec, newApp.Spec) {
-		return nil, nil
+		return warnings, nil
 	}
 
 	if err := validateDeployMode(&newApp.Spec.Template, field.NewPath("spec", "template")); err != nil {

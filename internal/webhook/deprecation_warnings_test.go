@@ -91,3 +91,39 @@ func TestScheduledSparkApplicationValidatorValidateCreate_DeprecatedRetryFieldsW
 		t.Fatalf("expected a warning naming spec.template.failureRetries, got %v", warnings)
 	}
 }
+
+func TestSparkApplicationValidatorValidateUpdate_MetadataOnlyKeepsWarnings(t *testing.T) {
+	validator := newTestValidator(t, false)
+
+	oldApp := newSparkApplication()
+	oldApp.Spec.FailureRetries = ptr.To[int32](3)
+	newApp := oldApp.DeepCopy()
+	newApp.Labels = map[string]string{"team": "search"}
+
+	warnings, err := validator.ValidateUpdate(context.Background(), oldApp, newApp)
+	if err != nil {
+		t.Fatalf("expected success, got %v", err)
+	}
+	if !strings.Contains(strings.Join(warnings, " | "), "spec.failureRetries") {
+		t.Fatalf("expected a warning naming spec.failureRetries on a metadata-only update, got %v", warnings)
+	}
+}
+
+func TestScheduledSparkApplicationValidatorValidateUpdate_MetadataOnlyKeepsWarnings(t *testing.T) {
+	validator := NewScheduledSparkApplicationValidator()
+
+	oldApp := &v1beta2.ScheduledSparkApplication{}
+	oldApp.Name = "scheduled"
+	oldApp.Spec.Schedule = "@daily"
+	oldApp.Spec.Template.FailureRetries = ptr.To[int32](2)
+	newApp := oldApp.DeepCopy()
+	newApp.Labels = map[string]string{"team": "search"}
+
+	warnings, err := validator.ValidateUpdate(context.Background(), oldApp, newApp)
+	if err != nil {
+		t.Fatalf("expected success, got %v", err)
+	}
+	if !strings.Contains(strings.Join(warnings, " | "), "spec.template.failureRetries") {
+		t.Fatalf("expected a warning naming spec.template.failureRetries on a metadata-only update, got %v", warnings)
+	}
+}
