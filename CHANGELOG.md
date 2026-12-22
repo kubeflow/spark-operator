@@ -9,7 +9,12 @@
 ### Behavior Changes
 
 - **Volcano / YuniKorn**: memory, memoryOverhead and memoryOverheadFactor keys in `spec.sparkConf` are now honored for gang-scheduling reservations. Unitless memory values (e.g. `"2048"`) are parsed as MiB; `spark.memory.offHeap.size` remains bytes. When `spec.driver.memory` / `spec.executor.memory` is omitted, a 1 GiB default heap is reserved (previously 0 heap + 384 Mi minimum overhead).
-- **Fail-fast on invalid memory**: An unparsable memory value in `spec.sparkConf` (e.g. `spark.executor.memory: "2gb"`) now fails scheduling and aborts submission. Previously such specs ran with an under-reserved PodGroup. Use `g`, `m`, `k`, … suffixes, or set `spec.batchSchedulerOptions.resources` to override. The admission webhook does not validate these strings.
+- **Whitespace in sparkConf memory values is ignored**, as in Spark's own conf parsing (e.g. `" 512m "` is treated as `512m`).
+- **Fail-fast on invalid memory**: An unparsable memory value in `spec.sparkConf` (e.g. `spark.executor.memory: "2widgets"`) now fails scheduling and aborts submission. Previously such specs ran with an under-reserved PodGroup. For Volcano, set `spec.batchSchedulerOptions.resources` to override and bypass the calculation. For YuniKorn, the sparkConf value must be corrected. The admission webhook does not validate these strings.
+- **Spark boolean parsing**: `spark.memory.offHeap.enabled` and `spark.dynamicAllocation.enabled` in `spec.sparkConf` now use Spark's boolean semantics — case-insensitive, whitespace-trimmed, only `"true"` / `"false"` accepted. An invalid off-heap flag now fails scheduling.
+- **`spark.dynamicAllocation.enabled=true` via sparkConf only** is now honored when computing the initial executor count for the PodGroup.
+- **Per-component MiB rounding**: heap, overhead, pyspark and off-heap contributions are each floored to whole MiB individually before being summed, matching Spark's own calculation.
+- **`spark.{driver,executor}.minMemoryOverhead` (Spark 4+, SPARK-47208)** are honored. On Spark < 4 these keys are ignored by Spark but honored by the operator, which may over-reserve overhead if the keys are set.
 - **Spark 3.3+ note**: `spark.driver.memoryOverheadFactor` and `spark.executor.memoryOverheadFactor` (SPARK-38194) require Spark 3.3+. On Spark ≤ 3.2, Spark ignores them but the operator honors them, which over-reserves the PodGroup. Use `spark.kubernetes.memoryOverheadFactor` or `spec.memoryOverheadFactor` on older Spark.
 
 ## [v2.4.0](https://github.com/kubeflow/spark-operator/tree/v2.4.0) (2025-11-14)
