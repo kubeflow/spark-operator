@@ -30,6 +30,7 @@ import (
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	"github.com/kubeflow/spark-operator/v2/api/v1beta2"
 	"github.com/kubeflow/spark-operator/v2/pkg/common"
@@ -446,6 +447,84 @@ func TestConfigPrometheusMonitoring_ConfigMapDeletedBeforeUpdate(t *testing.T) {
 	configMap := &corev1.ConfigMap{}
 	assert.NoError(t, underlying.Get(context.TODO(), key, configMap), "ConfigMap should be created again")
 	assert.Equal(t, []metav1.OwnerReference{util.GetOwnerReference(app)}, configMap.OwnerReferences)
+}
+
+func TestConfigPrometheusMonitoring_OwnerChangeForbidden(t *testing.T) {
+	app := &v1beta2.SparkApplication{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "recreated-app",
+			Namespace: "default",
+			UID:       "new-uid",
+		},
+		Spec: v1beta2.SparkApplicationSpec{
+			Monitoring: &v1beta2.MonitoringSpec{
+				ExposeDriverMetrics: true,
+				Prometheus: &v1beta2.PrometheusSpec{
+					JmxExporterJar: "/prometheus/exporter.jar",
+				},
+			},
+		},
+	}
+	key := client.ObjectKey{Namespace: app.Namespace, Name: util.GetPrometheusConfigMapName(app)}
+	oldApp := app.DeepCopy()
+	oldApp.UID = "old-uid"
+	oldOwners := []metav1.OwnerReference{util.GetOwnerReference(oldApp)}
+	fakeClient := interceptor.NewClient(
+		fake.NewClientBuilder().WithObjects(&corev1.ConfigMap{
+			ObjectMeta: metav1.ObjectMeta{Name: key.Name, Namespace: key.Namespace, OwnerReferences: oldOwners},
+		}).Build(),
+		interceptor.Funcs{
+			Update: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
+				if obj.GetOwnerReferences()[0].UID != "old-uid" {
+					return errors.NewForbidden(schema.GroupResource{Resource: "configmaps"}, obj.GetName(), nil)
+				}
+				return c.Update(ctx, obj, opts...)
+			},
+		},
+	)
+
+	assert.NoError(t, configPrometheusMonitoring(context.TODO(), app, fakeClient))
+
+	configMap := &corev1.ConfigMap{}
+	assert.NoError(t, fakeClient.Get(context.TODO(), key, configMap))
+	assert.Contains(t, configMap.Data, common.PrometheusConfigKey)
+	assert.Equal(t, oldOwners, configMap.OwnerReferences)
+}
+
+func TestConfigPrometheusMonitoring_KeepsOwnerOfAnotherKind(t *testing.T) {
+	app := &v1beta2.SparkApplication{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "shared",
+			Namespace: "default",
+			UID:       "app-uid",
+		},
+		Spec: v1beta2.SparkApplicationSpec{
+			Monitoring: &v1beta2.MonitoringSpec{
+				ExposeDriverMetrics: true,
+				Prometheus: &v1beta2.PrometheusSpec{
+					JmxExporterJar: "/prometheus/exporter.jar",
+				},
+			},
+		},
+	}
+	key := client.ObjectKey{Namespace: app.Namespace, Name: util.GetPrometheusConfigMapName(app)}
+	// The ConfigMap of a SparkConnect named "shared-prom" has the same name.
+	owners := []metav1.OwnerReference{{
+		APIVersion: "sparkoperator.k8s.io/v1alpha1",
+		Kind:       "SparkConnect",
+		Name:       "shared-prom",
+		UID:        "connect-uid",
+		Controller: ptr.To(true),
+	}}
+	fakeClient := fake.NewClientBuilder().WithObjects(&corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Name: key.Name, Namespace: key.Namespace, OwnerReferences: owners},
+	}).Build()
+
+	assert.NoError(t, configPrometheusMonitoring(context.TODO(), app, fakeClient))
+
+	configMap := &corev1.ConfigMap{}
+	assert.NoError(t, fakeClient.Get(context.TODO(), key, configMap))
+	assert.Equal(t, owners, configMap.OwnerReferences)
 }
 
 func TestConfigPrometheusMonitoring_UpgradeExistingConfigMapWithoutLabel(t *testing.T) {

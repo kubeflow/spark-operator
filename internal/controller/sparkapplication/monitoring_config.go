@@ -56,8 +56,19 @@ func configPrometheusMonitoring(ctx context.Context, app *v1beta2.SparkApplicati
 				cm.Labels[common.LabelCreatedBySparkOperator] = "true"
 				// The ConfigMap may be left over from a deleted app of the same name. Take ownership of it,
 				// or it is garbage collected with that app while this one still needs it.
-				cm.OwnerReferences = configMap.OwnerReferences
+				// A ConfigMap that another kind controls, such as a SparkConnect, keeps its owner.
+				previousOwners := cm.OwnerReferences
+				owner := metav1.GetControllerOf(cm)
+				if owner == nil || owner.Kind == configMap.OwnerReferences[0].Kind {
+					cm.OwnerReferences = configMap.OwnerReferences
+				}
 				err = c.Update(ctx, cm)
+				if errors.IsForbidden(err) {
+					// The OwnerReferencesPermissionEnforcement admission plugin lets only clients that may
+					// delete the ConfigMap change its owner. Submit the app with the data updated at least.
+					cm.OwnerReferences = previousOwners
+					err = c.Update(ctx, cm)
+				}
 			}
 			// Not found by Get, or garbage collected before the Update.
 			if errors.IsNotFound(err) {
