@@ -176,6 +176,19 @@ func TestSparkOffHeapMemoryMiB(t *testing.T) {
 			wantMiB: 1024,
 		},
 		{
+			name:      "enabled=False with a size set returns zero",
+			sparkConf: map[string]string{"spark.memory.offHeap.enabled": "False", "spark.memory.offHeap.size": "1g"},
+			wantMiB:   0,
+		},
+		{
+			name: "enabled with surrounding whitespace parses as true",
+			sparkConf: map[string]string{
+				"spark.memory.offHeap.enabled": " TRUE ",
+				"spark.memory.offHeap.size":    "1g",
+			},
+			wantMiB: 1024,
+		},
+		{
 			name: "size below one MiB floors to zero",
 			sparkConf: map[string]string{
 				"spark.memory.offHeap.enabled": "true",
