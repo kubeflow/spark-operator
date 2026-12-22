@@ -186,7 +186,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		scheduledApp.Status.ScheduleState = v1beta2.ScheduleStateFailedValidation
 		scheduledApp.Status.Reason = err.Error()
 		if updateErr := r.updateScheduledSparkApplicationStatus(ctx, oldScheduledApp, scheduledApp); updateErr != nil {
-			return ctrl.Result{Requeue: true}, updateErr
+			return ctrl.Result{}, updateErr
 		}
 		return ctrl.Result{}, nil
 	}
