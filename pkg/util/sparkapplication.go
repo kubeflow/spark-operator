@@ -153,6 +153,11 @@ func TimeUntilNextRetryDue(app *v1beta2.SparkApplication) (time.Duration, error)
 
 	attemptsDone := app.Status.SubmissionAttempts
 	lastAttemptTime := app.Status.LastSubmissionAttemptTime
+	// Counting from the submission would retry a run that outlasts the interval with no delay.
+	// A termination time older than the submission belongs to an earlier run.
+	if app.Status.AppState.State == v1beta2.ApplicationStateFailing && app.Status.TerminationTime.After(lastAttemptTime.Time) {
+		lastAttemptTime = app.Status.TerminationTime
+	}
 	if retryInterval == nil || lastAttemptTime.IsZero() || attemptsDone <= 0 {
 		return -1, fmt.Errorf("invalid retry interval (%v), last attempt time (%v) or attemptsDone (%v)", retryInterval, lastAttemptTime, attemptsDone)
 	}
