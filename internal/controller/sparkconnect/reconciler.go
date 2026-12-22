@@ -20,6 +20,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"path"
 	"slices"
 	"strconv"
 	"strings"
@@ -433,8 +434,8 @@ func (r *Reconciler) mutateServerPod(ctx context.Context, conn *v1alpha1.SparkCo
 			return fmt.Errorf("failed to build spark connection args: %v", err)
 		}
 		container.Args = args
-		grpcPort := configuredContainerPort(conn.Spec.SparkConf, sparkConnectBindingPortKey, sparkConnectServerPort)
-		uiPort := configuredContainerPort(conn.Spec.SparkConf, common.SparkUIPortKey, common.DefaultSparkWebUIPort)
+		grpcPort := r.serverPodPort(conn, sparkConnectBindingPortKey, sparkConnectServerPort)
+		uiPort := r.serverPodPort(conn, common.SparkUIPortKey, common.DefaultSparkWebUIPort)
 		if strings.EqualFold(conn.Spec.SparkConf["spark.ui.enabled"], "false") {
 			uiPort = 0
 		}
@@ -529,25 +530,38 @@ func declareSparkConnectServerPorts(container *corev1.Container, grpcPort, uiPor
 		if port == 0 {
 			continue
 		}
-		if slices.ContainsFunc(container.Ports, func(existing corev1.ContainerPort) bool {
-			return existing.ContainerPort == port && (existing.Protocol == "" || existing.Protocol == corev1.ProtocolTCP)
-		}) {
+		if hasTCPPort(container, port) {
 			continue
 		}
 		container.Ports = append(container.Ports, corev1.ContainerPort{ContainerPort: port, Protocol: corev1.ProtocolTCP})
 	}
 }
 
-func configuredContainerPort(conf map[string]string, key string, defaultPort int32) int32 {
-	value, present := conf[key]
+func hasTCPPort(container *corev1.Container, port int32) bool {
+	return slices.ContainsFunc(container.Ports, func(existing corev1.ContainerPort) bool {
+		return existing.ContainerPort == port && (existing.Protocol == "" || existing.Protocol == corev1.ProtocolTCP)
+	})
+}
+
+func (r *Reconciler) serverPodPort(conn *v1alpha1.SparkConnect, key string, defaultPort int32) int32 {
+	value, present := conn.Spec.SparkConf[key]
 	if !present {
 		return defaultPort
 	}
+	port, err := parseServerPort(value)
+	if err != nil && r.recorder != nil && !strings.Contains(value, "$(") && !strings.Contains(value, "${") {
+		r.recorder.Eventf(conn, nil, corev1.EventTypeWarning, "InvalidServerPort", "CreateServerPod",
+			"Invalid spec.sparkConf[%s]: use a port between 1 and 65535 for fixed Service routing", key)
+	}
+	return port
+}
+
+func parseServerPort(value string) (int32, error) {
 	port, err := strconv.ParseUint(strings.TrimSpace(value), 10, 16)
 	if err != nil {
-		return 0
+		return 0, err
 	}
-	return int32(port)
+	return int32(port), nil
 }
 
 func portOrDefault(port, fallback int32) int32 {
@@ -630,11 +644,7 @@ func (r *Reconciler) createOrUpdateServerService(ctx context.Context, conn *v1al
 }
 
 // serverPortConfig reads the arguments applied to the pod. A SparkConnect spec edit does not change a running pod.
-func serverPortConfig(pod *corev1.Pod) map[string]string {
-	if pod == nil {
-		return nil
-	}
-	container := util.GetContainerByNameOrFirst(pod.Spec.Containers, common.SparkDriverContainerName)
+func serverPortConfig(container *corev1.Container) map[string]string {
 	if container == nil || len(container.Args) == 0 || !slices.Contains(container.Command, sparkConnectServerProcessName) {
 		return nil
 	}
@@ -652,24 +662,76 @@ func serverPortConfig(pod *corev1.Pod) map[string]string {
 	return conf
 }
 
-func updateServerServiceTargetPorts(svc *corev1.Service, conf map[string]string) {
-	// Spark may load omitted settings from a configuration file. Keep the existing
-	// target unless the active pod explicitly specifies a valid port.
-	grpcPort := configuredContainerPort(conf, sparkConnectBindingPortKey, 0)
-	uiPort := configuredContainerPort(conf, common.SparkUIPortKey, 0)
-	if strings.EqualFold(conf["spark.ui.enabled"], "false") {
-		uiPort = 0
+// The operator adds default ports even when a template or mounted defaults suggest a different listener.
+func usesDefaultServerPort(container *corev1.Container, port, previous int32) bool {
+	if !hasTCPPort(container, port) || hasTCPPort(container, previous) {
+		return false
+	}
+	for _, mount := range container.VolumeMounts {
+		dir := path.Clean(mount.MountPath)
+		if path.Base(dir) == "spark-defaults.conf" || dir == common.DefaultSparkConfDir || dir == "/opt/spark/conf" {
+			return false
+		}
+	}
+	if port == common.DefaultSparkWebUIPort {
+		return true
+	}
+	probe := container.ReadinessProbe
+	return probe != nil && probe.TCPSocket != nil && probe.TCPSocket.Port == intstr.FromInt32(port)
+}
+
+func updateServerServiceTargetPorts(svc *corev1.Service, pod *corev1.Pod) {
+	if pod == nil {
+		return
+	}
+	container := util.GetContainerByNameOrFirst(pod.Spec.Containers, common.SparkDriverContainerName)
+	conf := serverPortConfig(container)
+	if conf == nil {
+		return
 	}
 	for i := range svc.Spec.Ports {
 		port := &svc.Spec.Ports[i]
-		if port.TargetPort.Type != intstr.Int || (port.Protocol != "" && port.Protocol != corev1.ProtocolTCP) {
+		var key string
+		switch {
+		case port.Name == "spark-connect-server" && port.Port == sparkConnectServerPort:
+			key = sparkConnectBindingPortKey
+		case port.Name == "web-ui" && port.Port == common.DefaultSparkWebUIPort:
+			key = common.SparkUIPortKey
+		default:
 			continue
 		}
-		switch {
-		case port.Name == "spark-connect-server" && port.Port == sparkConnectServerPort && grpcPort != 0:
-			port.TargetPort = intstr.FromInt32(grpcPort)
-		case port.Name == "web-ui" && port.Port == common.DefaultSparkWebUIPort && uiPort != 0:
-			port.TargetPort = intstr.FromInt32(uiPort)
+		annotation := common.LabelAnnotationPrefix + port.Name + "-target-port"
+		if port.TargetPort.Type != intstr.Int || (port.Protocol != "" && port.Protocol != corev1.ProtocolTCP) {
+			delete(svc.Annotations, annotation)
+			continue
+		}
+		// Only restore targets we wrote and that have not since been edited.
+		if svc.Annotations[annotation] != port.TargetPort.String() {
+			delete(svc.Annotations, annotation)
+		}
+		if key == common.SparkUIPortKey && strings.EqualFold(conf["spark.ui.enabled"], "false") {
+			continue
+		}
+
+		value, present := conf[key]
+		target := port.Port
+		if present {
+			var err error
+			target, err = parseServerPort(value)
+			if err != nil || target == 0 {
+				continue
+			}
+		} else if svc.Annotations[annotation] == "" || !usesDefaultServerPort(container, port.Port, port.TargetPort.IntVal) {
+			continue
+		}
+		if target == port.TargetPort.IntVal {
+			continue
+		}
+		port.TargetPort = intstr.FromInt32(target)
+		if target == port.Port {
+			delete(svc.Annotations, annotation)
+		} else {
+			metav1.SetMetaDataAnnotation(&svc.ObjectMeta, annotation, port.TargetPort.String())
 		}
 	}
 }
@@ -718,9 +780,7 @@ func (r *Reconciler) mutateServerService(_ context.Context, conn *v1alpha1.Spark
 		}
 	}
 	if newService || metav1.IsControlledBy(svc, conn) {
-		if conf := serverPortConfig(pod); conf != nil {
-			updateServerServiceTargetPorts(svc, conf)
-		}
+		updateServerServiceTargetPorts(svc, pod)
 	}
 
 	// Set labels on server service.
