@@ -66,6 +66,7 @@ func configPrometheusMonitoring(ctx context.Context, app *v1beta2.SparkApplicati
 				if errors.IsForbidden(err) {
 					// The OwnerReferencesPermissionEnforcement admission plugin lets only clients that may
 					// delete the ConfigMap change its owner. Submit the app with the data updated at least.
+					logger.Info("Not allowed to change the owner of the Prometheus ConfigMap, updating only its data", "configMap", key, "reason", err.Error())
 					cm.OwnerReferences = previousOwners
 					err = c.Update(ctx, cm)
 				}
