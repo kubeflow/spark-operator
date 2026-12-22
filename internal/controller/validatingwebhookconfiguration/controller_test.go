@@ -111,29 +111,29 @@ var _ = Describe("ValidatingWebhookConfiguration Reconciler", func() {
 		Expect(getCABundles(c)).To(Equal([][]byte{caBundle, caBundle}))
 	})
 
-	// Reconcile drops the update error, unlike the mutating reconciler, so the
-	// failure specs check only the requeue and the stored object.
-	It("requeues when the configuration does not exist", func() {
+	It("returns an error and requeues when the configuration does not exist", func() {
 		c := newClient(interceptor.Funcs{})
 		reconciler := validatingwebhookconfiguration.NewReconciler(c, certProvider, webhookName)
 
-		result, _ := reconciler.Reconcile(ctx, req)
+		result, err := reconciler.Reconcile(ctx, req)
 
-		Expect(result).To(Equal(ctrl.Result{Requeue: true}))
+		Expect(err).To(MatchError(ContainSubstring("failed to get validating webhook configuration")))
+		Expect(result).To(Equal(ctrl.Result{}))
 	})
 
-	It("requeues and leaves the configuration unchanged when the CA certificate is not set", func() {
+	It("returns an error and leaves the configuration unchanged when the CA certificate is not set", func() {
 		c := newClient(interceptor.Funcs{}, newWebhookConfiguration(nil))
 		emptyProvider := certificate.NewProvider(nil, webhookName, webhookNamespace, false)
 		reconciler := validatingwebhookconfiguration.NewReconciler(c, emptyProvider, webhookName)
 
-		result, _ := reconciler.Reconcile(ctx, req)
+		result, err := reconciler.Reconcile(ctx, req)
 
-		Expect(result).To(Equal(ctrl.Result{Requeue: true}))
+		Expect(err).To(MatchError(ContainSubstring("failed to get CA certificate")))
+		Expect(result).To(Equal(ctrl.Result{}))
 		Expect(getCABundles(c)).To(ConsistOf(BeEmpty()))
 	})
 
-	It("requeues when the update fails", func() {
+	It("returns an error and requeues when the update fails", func() {
 		updateCalls := 0
 		c := newClient(interceptor.Funcs{
 			Update: func(_ context.Context, _ client.WithWatch, _ client.Object, _ ...client.UpdateOption) error {
@@ -143,10 +143,11 @@ var _ = Describe("ValidatingWebhookConfiguration Reconciler", func() {
 		}, newWebhookConfiguration(nil))
 		reconciler := validatingwebhookconfiguration.NewReconciler(c, certProvider, webhookName)
 
-		result, _ := reconciler.Reconcile(ctx, req)
+		result, err := reconciler.Reconcile(ctx, req)
 
 		Expect(updateCalls).To(Equal(1))
-		Expect(result).To(Equal(ctrl.Result{Requeue: true}))
+		Expect(err).To(MatchError(ContainSubstring("update rejected")))
+		Expect(result).To(Equal(ctrl.Result{}))
 		Expect(getCABundles(c)).To(ConsistOf(BeEmpty()))
 	})
 })
