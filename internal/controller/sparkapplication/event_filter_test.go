@@ -31,6 +31,7 @@ import (
 
 	"github.com/kubeflow/spark-operator/v2/api/v1beta2"
 	"github.com/kubeflow/spark-operator/v2/pkg/common"
+	"github.com/kubeflow/spark-operator/v2/pkg/features"
 )
 
 func TestIsWebhookPatchedFieldsOnlyChange(t *testing.T) {
@@ -1180,6 +1181,89 @@ func TestSparkApplicationEventFilter_Update_TimeToLiveSecondsDoesNotInvalidate(t
 	}
 	if newApp.Status.AppState.State == v1beta2.ApplicationStateInvalidating {
 		t.Errorf("Update() moved application to %s for TimeToLiveSeconds-only change", v1beta2.ApplicationStateInvalidating)
+	}
+}
+
+func TestSparkApplicationEventFilter_Update_PartialRestart(t *testing.T) {
+	features.SetFeatureGateDuringTest(t, features.PartialRestart, true)
+
+	scheme := runtime.NewScheme()
+	_ = corev1.AddToScheme(scheme)
+	_ = v1beta2.AddToScheme(scheme)
+
+	tests := []struct {
+		name     string
+		state    v1beta2.ApplicationStateType
+		suspend  *bool
+		modify   func(spec *v1beta2.SparkApplicationSpec)
+		expected bool
+	}{
+		{
+			name:     "only an executor webhook field changed",
+			state:    v1beta2.ApplicationStateRunning,
+			modify:   func(_ *v1beta2.SparkApplicationSpec) {},
+			expected: false,
+		},
+		{
+			name:     "suspended together with an executor webhook field change",
+			state:    v1beta2.ApplicationStateRunning,
+			modify:   func(spec *v1beta2.SparkApplicationSpec) { spec.Suspend = ptr.To(true) },
+			expected: true,
+		},
+		{
+			name:     "resumed together with an executor webhook field change",
+			state:    v1beta2.ApplicationStateSuspended,
+			suspend:  ptr.To(true),
+			modify:   func(spec *v1beta2.SparkApplicationSpec) { spec.Suspend = ptr.To(false) },
+			expected: true,
+		},
+		{
+			name:     "timeToLiveSeconds changed together with an executor webhook field",
+			state:    v1beta2.ApplicationStateCompleted,
+			modify:   func(spec *v1beta2.SparkApplicationSpec) { spec.TimeToLiveSeconds = ptr.To[int64](60) },
+			expected: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			oldApp := &v1beta2.SparkApplication{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:            "test-app",
+					Namespace:       "default",
+					ResourceVersion: "1",
+				},
+				Spec: v1beta2.SparkApplicationSpec{
+					Type:         v1beta2.SparkApplicationTypeScala,
+					SparkVersion: "3.5.0",
+					Suspend:      tt.suspend,
+				},
+				Status: v1beta2.SparkApplicationStatus{
+					AppState: v1beta2.ApplicationState{State: tt.state},
+				},
+			}
+			newApp := oldApp.DeepCopy()
+			newApp.ResourceVersion = "2"
+			newApp.Spec.Executor.NodeSelector = map[string]string{"pool": "spark"}
+			tt.modify(&newApp.Spec)
+
+			fakeClient := fake.NewClientBuilder().
+				WithScheme(scheme).
+				WithStatusSubresource(&v1beta2.SparkApplication{}).
+				WithObjects(newApp.DeepCopy()).
+				Build()
+			filter, err := NewSparkApplicationEventFilter(fakeClient, events.NewFakeRecorder(10), []string{"default"}, "", 0)
+			if err != nil {
+				t.Fatalf("NewSparkApplicationEventFilter() unexpected error: %v", err)
+			}
+
+			if result := filter.Update(event.UpdateEvent{ObjectOld: oldApp, ObjectNew: newApp}); result != tt.expected {
+				t.Errorf("Update() = %v, expected %v", result, tt.expected)
+			}
+			if newApp.Status.AppState.State != tt.state {
+				t.Errorf("Update() moved application from %s to %s", tt.state, newApp.Status.AppState.State)
+			}
+		})
 	}
 }
 

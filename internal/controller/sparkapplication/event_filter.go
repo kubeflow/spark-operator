@@ -23,6 +23,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/client-go/tools/events"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/log"
@@ -206,7 +207,7 @@ func (f *EventFilter) Update(e event.UpdateEvent) bool {
 		// so we don't need to trigger a reconcile - the webhook cache will automatically
 		// use the new values for any newly created pods.
 		if features.Enabled(features.PartialRestart) && f.isWebhookPatchedFieldsOnlyChange(oldApp, newApp) {
-			f.logger.Info("Only webhook-patched fields changed, skipping reconcile",
+			f.logger.Info("Only webhook-patched fields changed, not invalidating the application",
 				"name", newApp.Name, "namespace", newApp.Namespace)
 			f.recorder.Eventf(
 				newApp,
@@ -217,7 +218,9 @@ func (f *EventFilter) Update(e event.UpdateEvent) bool {
 				"SparkApplication %s webhook-patched fields updated, new pods will use updated values",
 				newApp.Name,
 			)
-			return false
+			// Spec.Suspend and Spec.TimeToLiveSeconds still need a reconcile when they changed in the same update.
+			return !ptr.Equal(oldApp.Spec.Suspend, newApp.Spec.Suspend) ||
+				!ptr.Equal(oldApp.Spec.TimeToLiveSeconds, newApp.Spec.TimeToLiveSeconds)
 		}
 
 		// Force-set the application status to Invalidating which handles clean-up and application re-run.
