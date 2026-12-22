@@ -118,7 +118,7 @@ var _ = Describe("MutatingWebhookConfiguration Reconciler", func() {
 		result, err := reconciler.Reconcile(ctx, req)
 
 		Expect(err).To(MatchError(ContainSubstring("failed to get mutating webhook configuration")))
-		Expect(result).To(Equal(ctrl.Result{Requeue: true}))
+		Expect(result).To(Equal(ctrl.Result{}))
 	})
 
 	It("returns an error and leaves the configuration unchanged when the CA certificate is not set", func() {
@@ -129,7 +129,7 @@ var _ = Describe("MutatingWebhookConfiguration Reconciler", func() {
 		result, err := reconciler.Reconcile(ctx, req)
 
 		Expect(err).To(MatchError(ContainSubstring("failed to get CA certificate")))
-		Expect(result).To(Equal(ctrl.Result{Requeue: true}))
+		Expect(result).To(Equal(ctrl.Result{}))
 		Expect(getCABundles(c)).To(ConsistOf(BeEmpty()))
 	})
 
@@ -144,7 +144,7 @@ var _ = Describe("MutatingWebhookConfiguration Reconciler", func() {
 		result, err := reconciler.Reconcile(ctx, req)
 
 		Expect(err).To(MatchError(ContainSubstring("update rejected")))
-		Expect(result).To(Equal(ctrl.Result{Requeue: true}))
+		Expect(result).To(Equal(ctrl.Result{}))
 		Expect(getCABundles(c)).To(ConsistOf(BeEmpty()))
 	})
 })
