@@ -371,8 +371,8 @@ func (m *SparkApplicationMetrics) observeFailureExecutionTimeSeconds(app *v1beta
 }
 
 func (m *SparkApplicationMetrics) observeSubmitLatencySeconds(app *v1beta2.SparkApplication) {
-	// Only export the spark application submit latency seconds metric for the first time
-	if app.Status.SubmissionAttempts != 1 {
+	// SubmissionAttempts restarts on every rerun, so ExecutionAttempts is needed to tell the first run apart.
+	if app.Status.SubmissionAttempts != 1 || app.Status.ExecutionAttempts != 1 {
 		return
 	}
 

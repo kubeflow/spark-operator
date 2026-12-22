@@ -1509,6 +1509,8 @@ var _ = Describe("SparkApplication Controller", func() {
 			app := &v1beta2.SparkApplication{}
 			Expect(k8sClient.Get(ctx, key, app)).NotTo(HaveOccurred())
 			Expect(app.Status.SparkApplicationID).To(BeEmpty())
+			Expect(app.Status.SubmissionAttempts).To(BeZero())
+			Expect(app.Status.ExecutionAttempts).To(Equal(int32(1)))
 			Expect(app.Status.TerminationTime).To(BeZero())
 			Expect(app.Status.AppState.State).To(Equal(v1beta2.ApplicationStatePendingRerun))
 			Expect(app.Status.AppState.ErrorMessage).To(BeEmpty())
@@ -1647,6 +1649,8 @@ var _ = Describe("SparkApplication Controller", func() {
 			app := &v1beta2.SparkApplication{}
 			Expect(k8sClient.Get(ctx, key, app)).NotTo(HaveOccurred())
 			Expect(app.Status.SparkApplicationID).To(BeEmpty())
+			Expect(app.Status.SubmissionAttempts).To(BeZero())
+			Expect(app.Status.ExecutionAttempts).To(Equal(int32(1)))
 			Expect(app.Status.TerminationTime).To(BeZero())
 			Expect(app.Status.AppState.State).To(Equal(v1beta2.ApplicationStatePendingRerun))
 			Expect(app.Status.AppState.ErrorMessage).To(BeEmpty())
