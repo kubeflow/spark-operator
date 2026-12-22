@@ -699,6 +699,65 @@ func TestSparkPodEventFilter_Update(t *testing.T) {
 	}
 }
 
+// TestSparkPodEventFilter_Update_DriverWithSidecar checks that the end of the driver container is not
+// missed when a sidecar keeps the pod in the Running phase.
+func TestSparkPodEventFilter_Update_DriverWithSidecar(t *testing.T) {
+	running := corev1.ContainerState{Running: &corev1.ContainerStateRunning{}}
+	terminated := func(exitCode int32) corev1.ContainerState {
+		return corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: exitCode}}
+	}
+	newPod := func(role, container string, spark, sidecar corev1.ContainerState) *corev1.Pod {
+		return &corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      "spark-pod",
+				Namespace: "default",
+				Labels: map[string]string{
+					common.LabelLaunchedBySparkOperator: "true",
+					common.LabelSparkRole:               role,
+				},
+			},
+			Status: corev1.PodStatus{
+				Phase: corev1.PodRunning,
+				ContainerStatuses: []corev1.ContainerStatus{
+					{Name: container, State: spark},
+					{Name: "sidecar", State: sidecar},
+				},
+			},
+		}
+	}
+	driver := func(spark, sidecar corev1.ContainerState) *corev1.Pod {
+		return newPod(common.SparkRoleDriver, common.SparkDriverContainerName, spark, sidecar)
+	}
+	executor := func(spark, sidecar corev1.ContainerState) *corev1.Pod {
+		return newPod(common.SparkRoleExecutor, common.Spark3DefaultExecutorContainerName, spark, sidecar)
+	}
+
+	tests := []struct {
+		name     string
+		oldPod   *corev1.Pod
+		newPod   *corev1.Pod
+		expected bool
+	}{
+		{"driver container completed", driver(running, running), driver(terminated(0), running), true},
+		{"driver container failed", driver(running, running), driver(terminated(1), running), true},
+		{"only the sidecar terminated", driver(running, running), driver(running, terminated(0)), false},
+		{"driver container already terminated", driver(terminated(0), running), driver(terminated(0), running), false},
+		{"executor container terminated", executor(running, running), executor(terminated(0), running), false},
+	}
+
+	filter, err := newSparkPodEventFilter(fake.NewClientBuilder().Build(), []string{"default"}, "")
+	if err != nil {
+		t.Fatalf("newSparkPodEventFilter() unexpected error: %v", err)
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := filter.Update(event.UpdateEvent{ObjectOld: tt.oldPod, ObjectNew: tt.newPod}); got != tt.expected {
+				t.Errorf("Update() = %v, expected %v", got, tt.expected)
+			}
+		})
+	}
+}
+
 func TestSparkPodEventFilter_Update_NonPodObject(t *testing.T) {
 	scheme := runtime.NewScheme()
 	_ = corev1.AddToScheme(scheme)
