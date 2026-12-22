@@ -47,41 +47,46 @@ func configPrometheusMonitoring(ctx context.Context, app *v1beta2.SparkApplicati
 		key := types.NamespacedName{Namespace: configMap.Namespace, Name: configMap.Name}
 		if retryErr := retry.RetryOnConflict(retry.DefaultRetry, func() error {
 			cm := &corev1.ConfigMap{}
-			if err := c.Get(ctx, key, cm); err != nil {
-				if errors.IsNotFound(err) {
-					if createErr := c.Create(ctx, configMap); createErr != nil {
-						// Handle upgrade scenario: ConfigMap exists in the cluster but is not
-						// visible in the filtered cache because it was created before the
-						// LabelCreatedBySparkOperator label selector was added to the informer.
-						// Use Patch (merge patch) instead of Update because we cannot Get the
-						// object from the filtered cache to obtain its resourceVersion.
-						if errors.IsAlreadyExists(createErr) {
-							base := &corev1.ConfigMap{
-								ObjectMeta: metav1.ObjectMeta{
-									Name:      key.Name,
-									Namespace: key.Namespace,
-								},
-							}
-							desired := base.DeepCopy()
-							desired.Labels = map[string]string{
-								common.LabelCreatedBySparkOperator: "true",
-							}
-							desired.Data = configMap.Data
-							desired.OwnerReferences = configMap.OwnerReferences
-							return c.Patch(ctx, desired, client.MergeFrom(base))
-						}
-						return createErr
-					}
-					return nil
+			err := c.Get(ctx, key, cm)
+			if err == nil {
+				cm.Data = configMap.Data
+				if cm.Labels == nil {
+					cm.Labels = map[string]string{}
 				}
-				return err
+				cm.Labels[common.LabelCreatedBySparkOperator] = "true"
+				// The ConfigMap may be left over from a deleted app of the same name. Take ownership of it,
+				// or it is garbage collected with that app while this one still needs it.
+				cm.OwnerReferences = configMap.OwnerReferences
+				err = c.Update(ctx, cm)
 			}
-			cm.Data = configMap.Data
-			if cm.Labels == nil {
-				cm.Labels = map[string]string{}
+			// Not found by Get, or garbage collected before the Update.
+			if errors.IsNotFound(err) {
+				if createErr := c.Create(ctx, configMap); createErr != nil {
+					// Handle upgrade scenario: ConfigMap exists in the cluster but is not
+					// visible in the filtered cache because it was created before the
+					// LabelCreatedBySparkOperator label selector was added to the informer.
+					// Use Patch (merge patch) instead of Update because we cannot Get the
+					// object from the filtered cache to obtain its resourceVersion.
+					if errors.IsAlreadyExists(createErr) {
+						base := &corev1.ConfigMap{
+							ObjectMeta: metav1.ObjectMeta{
+								Name:      key.Name,
+								Namespace: key.Namespace,
+							},
+						}
+						desired := base.DeepCopy()
+						desired.Labels = map[string]string{
+							common.LabelCreatedBySparkOperator: "true",
+						}
+						desired.Data = configMap.Data
+						desired.OwnerReferences = configMap.OwnerReferences
+						return c.Patch(ctx, desired, client.MergeFrom(base))
+					}
+					return createErr
+				}
+				return nil
 			}
-			cm.Labels[common.LabelCreatedBySparkOperator] = "true"
-			return c.Update(ctx, cm)
+			return err
 		}); retryErr != nil {
 			return retryErr
 		}
