@@ -19,7 +19,6 @@ apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
 metadata:
   name: {{ include "spark-operator.hook.clusterRoleBinding.name" . }}
-  namespace: {{ include "spark-operator.namespace" . }}
   labels:
     {{- include "spark-operator.hook.labels" . | nindent 4 }}
   annotations:
