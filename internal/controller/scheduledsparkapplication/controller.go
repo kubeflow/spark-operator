@@ -416,16 +416,25 @@ func (r *Reconciler) checkAndUpdatePastRuns(ctx context.Context, scheduledApp *v
 	var completedApps []*v1beta2.SparkApplication
 	var failedApps []*v1beta2.SparkApplication
 	for _, app := range apps {
-		// The run just recorded can be completed already. Keep it until its status is saved, or it would be started again.
-		if app.Name == scheduledApp.Status.LastRunName {
-			continue
-		}
 		switch app.Status.AppState.State {
 		case v1beta2.ApplicationStateCompleted:
 			completedApps = append(completedApps, app)
 		case v1beta2.ApplicationStateFailed:
 			failedApps = append(failedApps, app)
 		}
+	}
+
+	deleteRuns := func(apps []*v1beta2.SparkApplication) error {
+		for _, app := range apps {
+			// The run just recorded can be completed already. Keep it until its status is saved, or it would be started again.
+			if app.Name == scheduledApp.Status.LastRunName {
+				continue
+			}
+			if err := client.IgnoreNotFound(r.client.Delete(ctx, app, client.GracePeriodSeconds(0))); err != nil {
+				return err
+			}
+		}
+		return nil
 	}
 
 	historyLimit := 1
@@ -438,10 +447,8 @@ func (r *Reconciler) checkAndUpdatePastRuns(ctx context.Context, scheduledApp *v
 	for _, app := range toKeep {
 		scheduledApp.Status.PastSuccessfulRunNames = append(scheduledApp.Status.PastSuccessfulRunNames, app.Name)
 	}
-	for _, app := range toDelete {
-		if err := client.IgnoreNotFound(r.client.Delete(ctx, app, client.GracePeriodSeconds(0))); err != nil {
-			return err
-		}
+	if err := deleteRuns(toDelete); err != nil {
+		return err
 	}
 
 	historyLimit = 1
@@ -453,10 +460,8 @@ func (r *Reconciler) checkAndUpdatePastRuns(ctx context.Context, scheduledApp *v
 	for _, app := range toKeep {
 		scheduledApp.Status.PastFailedRunNames = append(scheduledApp.Status.PastFailedRunNames, app.Name)
 	}
-	for _, app := range toDelete {
-		if err := client.IgnoreNotFound(r.client.Delete(ctx, app, client.GracePeriodSeconds(0))); err != nil {
-			return err
-		}
+	if err := deleteRuns(toDelete); err != nil {
+		return err
 	}
 
 	return nil

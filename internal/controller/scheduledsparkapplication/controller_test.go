@@ -472,6 +472,33 @@ var _ = Describe("ScheduledSparkApplication history cleanup", func() {
 		Entry("failed run", "failed"),
 	)
 
+	DescribeTable("counts the run just recorded", func(ctx SpecContext, state v1beta2.ApplicationStateType) {
+		schedule := &v1beta2.ScheduledSparkApplication{
+			ObjectMeta: metav1.ObjectMeta{Name: "job", Namespace: "default"},
+			Status:     v1beta2.ScheduledSparkApplicationStatus{LastRunName: "newer"},
+		}
+		older := &v1beta2.SparkApplication{
+			ObjectMeta: metav1.ObjectMeta{
+				Name: "older", Namespace: schedule.Namespace,
+				Labels:            map[string]string{common.LabelScheduledSparkAppName: schedule.Name},
+				CreationTimestamp: metav1.NewTime(time.Date(2026, 1, 1, 11, 0, 0, 0, time.UTC)),
+			},
+			Status: v1beta2.SparkApplicationStatus{AppState: v1beta2.ApplicationState{State: state}},
+		}
+		newer := older.DeepCopy()
+		newer.Name = "newer"
+		newer.CreationTimestamp = metav1.NewTime(older.CreationTimestamp.Add(time.Hour))
+		r := &Reconciler{client: fake.NewClientBuilder().WithScheme(k8sClient.Scheme()).WithObjects(older, newer).Build()}
+
+		Expect(r.checkAndUpdatePastRuns(ctx, schedule)).To(Succeed())
+		Expect(append(schedule.Status.PastSuccessfulRunNames, schedule.Status.PastFailedRunNames...)).To(Equal([]string{"newer"}))
+		Expect(errors.IsNotFound(r.client.Get(ctx, client.ObjectKeyFromObject(older), older))).To(BeTrue())
+		Expect(r.client.Get(ctx, client.ObjectKeyFromObject(newer), newer)).To(Succeed())
+	},
+		Entry("completed run", v1beta2.ApplicationStateCompleted),
+		Entry("failed run", v1beta2.ApplicationStateFailed),
+	)
+
 	It("returns other errors from deleting a past run", func(ctx SpecContext) {
 		schedule := &v1beta2.ScheduledSparkApplication{
 			ObjectMeta: metav1.ObjectMeta{Name: "job", Namespace: "default"},
@@ -536,7 +563,7 @@ var _ = Describe("ScheduledSparkApplication run that was started before its stat
 		}
 	}
 
-	DescribeTable("should not start the run again", func(ctx SpecContext, policy v1beta2.ConcurrencyPolicy) {
+	DescribeTable("should not start the run again", func(ctx SpecContext, policy v1beta2.ConcurrencyPolicy, state v1beta2.ApplicationStateType) {
 		failures := 2
 		r, fakeClock, runs := setup(policy, interceptor.Funcs{
 			SubResourceUpdate: func(ctx context.Context, c client.Client, sub string, obj client.Object, opts ...client.SubResourceUpdateOption) error {
@@ -551,11 +578,9 @@ var _ = Describe("ScheduledSparkApplication run that was started before its stat
 		_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 		Expect(err).To(MatchError(ContainSubstring("status update failed")))
 		Expect(runs()).To(HaveLen(1))
-		// The history limit is 0, so the cleanup deletes completed runs.
-		completed := runs()[0]
-		completed.Status.AppState.State = v1beta2.ApplicationStateCompleted
-		Expect(r.client.Update(ctx, &completed)).To(Succeed())
 		started := runs()[0]
+		started.Status.AppState.State = state
+		Expect(r.client.Update(ctx, &started)).To(Succeed())
 
 		fakeClock.Step(time.Second)
 		_, err = r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
@@ -575,9 +600,13 @@ var _ = Describe("ScheduledSparkApplication run that was started before its stat
 		Expect(schedule.Status.LastRun.Time).To(BeTemporally("==", t0.Add(5*time.Second)), "the time when the run was started")
 		Expect(schedule.Status.NextRun.Time).To(BeTemporally("==", t0.Add(time.Hour)))
 	},
-		Entry("with concurrency policy Allow", v1beta2.ConcurrencyAllow),
-		Entry("with concurrency policy Forbid", v1beta2.ConcurrencyForbid),
-		Entry("with concurrency policy Replace", v1beta2.ConcurrencyReplace),
+		Entry("with concurrency policy Allow", v1beta2.ConcurrencyAllow, v1beta2.ApplicationStateRunning),
+		Entry("with concurrency policy Forbid", v1beta2.ConcurrencyForbid, v1beta2.ApplicationStateRunning),
+		Entry("with concurrency policy Replace", v1beta2.ConcurrencyReplace, v1beta2.ApplicationStateRunning),
+		// The history limit is 0, so the cleanup deletes completed runs.
+		Entry("with concurrency policy Allow, completed", v1beta2.ConcurrencyAllow, v1beta2.ApplicationStateCompleted),
+		Entry("with concurrency policy Forbid, completed", v1beta2.ConcurrencyForbid, v1beta2.ApplicationStateCompleted),
+		Entry("with concurrency policy Replace, completed", v1beta2.ConcurrencyReplace, v1beta2.ApplicationStateCompleted),
 	)
 
 	It("should save the status when a past run cannot be deleted", func(ctx SpecContext) {
