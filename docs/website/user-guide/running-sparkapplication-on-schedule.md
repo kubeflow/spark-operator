@@ -109,7 +109,7 @@ The `Status` section of a `ScheduledSparkApplication` object shows:
 
 Additional status information includes:
 
-- `.status.lastRunName`: The name of the `SparkApplication` object for the most recent run.
+- `.status.lastRunName`: The name of the `SparkApplication` object for the most recent run. A run is named after the schedule and the time it was scheduled for.
 - `.status.pastSuccessfulRunNames`: The names of `SparkApplication` objects of past successful runs.
 - `.status.pastFailedRunNames`: The names of `SparkApplication` objects of past failed runs.
 

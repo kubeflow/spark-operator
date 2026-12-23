@@ -494,3 +494,118 @@ var _ = Describe("ScheduledSparkApplication history cleanup", func() {
 		Expect(r.checkAndUpdatePastRuns(ctx, schedule)).To(MatchError(deleteErr))
 	})
 })
+
+var _ = Describe("ScheduledSparkApplication run that was started before its status was saved", func() {
+	var (
+		t0        = time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+		key       = types.NamespacedName{Namespace: "default", Name: "job"}
+		statusErr = errors.NewInternalError(stderrors.New("status update failed"))
+		deleteErr = errors.NewInternalError(stderrors.New("past run deletion failed"))
+	)
+
+	// setup returns a schedule whose run was due 5 seconds ago, and the runs in the cluster.
+	setup := func(policy v1beta2.ConcurrencyPolicy, funcs interceptor.Funcs, objs ...client.Object) (*Reconciler, *testingclock.FakeClock, func() []v1beta2.SparkApplication) {
+		schedule := &v1beta2.ScheduledSparkApplication{
+			ObjectMeta: metav1.ObjectMeta{Name: key.Name, Namespace: key.Namespace, UID: "job-uid"},
+			Spec: v1beta2.ScheduledSparkApplicationSpec{
+				Schedule:                  "0 * * * *",
+				TimeZone:                  "UTC",
+				ConcurrencyPolicy:         policy,
+				SuccessfulRunHistoryLimit: ptr.To[int32](0),
+			},
+			Status: v1beta2.ScheduledSparkApplicationStatus{
+				ScheduleState: v1beta2.ScheduleStateScheduled,
+				NextRun:       metav1.NewTime(t0),
+			},
+		}
+		kubeClient := fake.NewClientBuilder().WithScheme(k8sClient.Scheme()).
+			WithObjects(append(objs, schedule)...).WithStatusSubresource(schedule).
+			WithInterceptorFuncs(funcs).Build()
+		fakeClock := testingclock.NewFakeClock(t0.Add(5 * time.Second))
+		r := NewReconciler(kubeClient.Scheme(), kubeClient, nil, fakeClock, Options{TimestampPrecision: "nanos"})
+		return r, fakeClock, func() []v1beta2.SparkApplication {
+			runs := &v1beta2.SparkApplicationList{}
+			Expect(kubeClient.List(context.Background(), runs, client.HasLabels{common.LabelScheduledSparkAppName})).To(Succeed())
+			return runs.Items
+		}
+	}
+
+	DescribeTable("should not start the run again", func(ctx SpecContext, policy v1beta2.ConcurrencyPolicy) {
+		failures := 2
+		r, fakeClock, runs := setup(policy, interceptor.Funcs{
+			SubResourceUpdate: func(ctx context.Context, c client.Client, sub string, obj client.Object, opts ...client.SubResourceUpdateOption) error {
+				if failures > 0 {
+					failures--
+					return statusErr
+				}
+				return c.SubResource(sub).Update(ctx, obj, opts...)
+			},
+		})
+
+		_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		Expect(err).To(MatchError(ContainSubstring("status update failed")))
+		Expect(runs()).To(HaveLen(1))
+		started := runs()[0]
+
+		fakeClock.Step(time.Second)
+		_, err = r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		Expect(err).To(MatchError(ContainSubstring("status update failed")))
+		fakeClock.Step(time.Second)
+		result, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(result.RequeueAfter).To(Equal(time.Hour - 7*time.Second))
+
+		Expect(runs()).To(HaveLen(1))
+		Expect(runs()[0].Name).To(Equal(started.Name))
+		Expect(runs()[0].ResourceVersion).To(Equal(started.ResourceVersion), "the run must not be deleted and created again")
+
+		schedule := &v1beta2.ScheduledSparkApplication{}
+		Expect(r.client.Get(ctx, key, schedule)).To(Succeed())
+		Expect(schedule.Status.LastRunName).To(Equal(started.Name))
+		Expect(schedule.Status.NextRun.Time).To(BeTemporally("==", t0.Add(time.Hour)))
+	},
+		Entry("with concurrency policy Allow", v1beta2.ConcurrencyAllow),
+		Entry("with concurrency policy Forbid", v1beta2.ConcurrencyForbid),
+		Entry("with concurrency policy Replace", v1beta2.ConcurrencyReplace),
+	)
+
+	It("should save the status when a past run cannot be deleted", func(ctx SpecContext) {
+		completed := &v1beta2.SparkApplication{
+			ObjectMeta: metav1.ObjectMeta{
+				Name: "job-1", Namespace: key.Namespace,
+				Labels: map[string]string{common.LabelScheduledSparkAppName: key.Name},
+			},
+			Status: v1beta2.SparkApplicationStatus{AppState: v1beta2.ApplicationState{State: v1beta2.ApplicationStateCompleted}},
+		}
+		r, fakeClock, runs := setup(v1beta2.ConcurrencyAllow, interceptor.Funcs{
+			Delete: func(context.Context, client.WithWatch, client.Object, ...client.DeleteOption) error { return deleteErr },
+		}, completed)
+
+		_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		Expect(err).To(MatchError(deleteErr))
+		for range 3 {
+			fakeClock.Step(time.Second)
+			_, err = r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+			Expect(err).NotTo(HaveOccurred())
+		}
+		Expect(runs()).To(HaveLen(2), "the completed run and one new run")
+	})
+
+	It("should start a run for every time in the schedule", func(ctx SpecContext) {
+		r, fakeClock, runs := setup(v1beta2.ConcurrencyAllow, interceptor.Funcs{})
+		for i := range 3 {
+			_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(runs()).To(HaveLen(i + 1))
+			fakeClock.Step(time.Hour)
+		}
+	})
+
+	It("should not take over a SparkApplication that it did not start", func(ctx SpecContext) {
+		r, _, _ := setup(v1beta2.ConcurrencyAllow, interceptor.Funcs{}, &v1beta2.SparkApplication{
+			ObjectMeta: metav1.ObjectMeta{Name: "job-" + formatTimestamp(t0, "nanos"), Namespace: key.Namespace},
+		})
+		_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		Expect(errors.IsAlreadyExists(err)).To(BeTrue())
+	})
+})
