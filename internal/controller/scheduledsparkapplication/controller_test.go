@@ -28,6 +28,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/tools/events"
 	"k8s.io/utils/clock"
 	testingclock "k8s.io/utils/clock/testing"
 	"k8s.io/utils/ptr"
@@ -518,11 +519,16 @@ var _ = Describe("ScheduledSparkApplication run that was started before its stat
 				NextRun:       metav1.NewTime(t0),
 			},
 		}
+		fakeClock := testingclock.NewFakeClock(t0.Add(5 * time.Second))
+		// The API server sets the creation time, the fake client does not.
+		funcs.Create = func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+			obj.SetCreationTimestamp(metav1.NewTime(fakeClock.Now()))
+			return c.Create(ctx, obj, opts...)
+		}
 		kubeClient := fake.NewClientBuilder().WithScheme(k8sClient.Scheme()).
 			WithObjects(append(objs, schedule)...).WithStatusSubresource(schedule).
 			WithInterceptorFuncs(funcs).Build()
-		fakeClock := testingclock.NewFakeClock(t0.Add(5 * time.Second))
-		r := NewReconciler(kubeClient.Scheme(), kubeClient, nil, fakeClock, Options{TimestampPrecision: "nanos"})
+		r := NewReconciler(kubeClient.Scheme(), kubeClient, events.NewFakeRecorder(10), fakeClock, Options{TimestampPrecision: "nanos"})
 		return r, fakeClock, func() []v1beta2.SparkApplication {
 			runs := &v1beta2.SparkApplicationList{}
 			Expect(kubeClient.List(context.Background(), runs, client.HasLabels{common.LabelScheduledSparkAppName})).To(Succeed())
@@ -562,6 +568,7 @@ var _ = Describe("ScheduledSparkApplication run that was started before its stat
 		schedule := &v1beta2.ScheduledSparkApplication{}
 		Expect(r.client.Get(ctx, key, schedule)).To(Succeed())
 		Expect(schedule.Status.LastRunName).To(Equal(started.Name))
+		Expect(schedule.Status.LastRun.Time).To(BeTemporally("==", t0.Add(5*time.Second)), "the time when the run was started")
 		Expect(schedule.Status.NextRun.Time).To(BeTemporally("==", t0.Add(time.Hour)))
 	},
 		Entry("with concurrency policy Allow", v1beta2.ConcurrencyAllow),
@@ -591,6 +598,26 @@ var _ = Describe("ScheduledSparkApplication run that was started before its stat
 		Expect(runs()).To(HaveLen(2), "the completed run and one new run")
 	})
 
+	It("should return both errors when the deletion and the status update fail", func(ctx SpecContext) {
+		completed := &v1beta2.SparkApplication{
+			ObjectMeta: metav1.ObjectMeta{
+				Name: "job-1", Namespace: key.Namespace,
+				Labels: map[string]string{common.LabelScheduledSparkAppName: key.Name},
+			},
+			Status: v1beta2.SparkApplicationStatus{AppState: v1beta2.ApplicationState{State: v1beta2.ApplicationStateCompleted}},
+		}
+		r, _, _ := setup(v1beta2.ConcurrencyAllow, interceptor.Funcs{
+			Delete: func(context.Context, client.WithWatch, client.Object, ...client.DeleteOption) error { return deleteErr },
+			SubResourceUpdate: func(context.Context, client.Client, string, client.Object, ...client.SubResourceUpdateOption) error {
+				return statusErr
+			},
+		}, completed)
+
+		_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		Expect(err).To(MatchError(ContainSubstring("past run deletion failed")))
+		Expect(err).To(MatchError(ContainSubstring("status update failed")))
+	})
+
 	It("should start a run for every time in the schedule", func(ctx SpecContext) {
 		r, fakeClock, runs := setup(v1beta2.ConcurrencyAllow, interceptor.Funcs{})
 		for i := range 3 {
@@ -601,11 +628,45 @@ var _ = Describe("ScheduledSparkApplication run that was started before its stat
 		}
 	})
 
-	It("should not take over a SparkApplication that it did not start", func(ctx SpecContext) {
-		r, _, _ := setup(v1beta2.ConcurrencyAllow, interceptor.Funcs{}, &v1beta2.SparkApplication{
-			ObjectMeta: metav1.ObjectMeta{Name: "job-" + formatTimestamp(t0, "nanos"), Namespace: key.Namespace},
-		})
-		_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
-		Expect(errors.IsAlreadyExists(err)).To(BeTrue())
-	})
+	DescribeTable("should skip one run when its name is taken by a SparkApplication that it did not start", func(ctx SpecContext, policy v1beta2.ConcurrencyPolicy) {
+		taken := &v1beta2.SparkApplication{
+			ObjectMeta: metav1.ObjectMeta{
+				Name: "job-" + formatTimestamp(t0, "nanos"), Namespace: key.Namespace,
+				OwnerReferences: []metav1.OwnerReference{{
+					APIVersion: v1beta2.SchemeGroupVersion.String(), Kind: "ScheduledSparkApplication", Name: key.Name, UID: "deleted-schedule-uid",
+				}},
+			},
+		}
+		active := &v1beta2.SparkApplication{
+			ObjectMeta: metav1.ObjectMeta{
+				Name: "job-1", Namespace: key.Namespace,
+				Labels: map[string]string{common.LabelScheduledSparkAppName: key.Name},
+			},
+			Status: v1beta2.SparkApplicationStatus{AppState: v1beta2.ApplicationState{State: v1beta2.ApplicationStateRunning}},
+		}
+		r, fakeClock, runs := setup(policy, interceptor.Funcs{}, taken, active)
+
+		result, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(result.RequeueAfter).To(Equal(time.Hour - 5*time.Second))
+		Expect(runs()).To(HaveLen(1), "the active run is not replaced by a run that cannot start")
+		Expect(r.recorder.(*events.FakeRecorder).Events).To(Receive(ContainSubstring(taken.Name)))
+
+		schedule := &v1beta2.ScheduledSparkApplication{}
+		Expect(r.client.Get(ctx, key, schedule)).To(Succeed())
+		Expect(schedule.Status.LastRunName).To(BeEmpty())
+		Expect(schedule.Status.NextRun.Time).To(BeTemporally("==", t0.Add(time.Hour)))
+
+		active.Status.AppState.State = v1beta2.ApplicationStateFailed
+		Expect(r.client.Update(ctx, active)).To(Succeed())
+		fakeClock.Step(time.Hour)
+		_, err = r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(r.client.Get(ctx, key, schedule)).To(Succeed())
+		Expect(schedule.Status.LastRunName).To(Equal("job-" + formatTimestamp(t0.Add(time.Hour), "nanos")))
+	},
+		Entry("with concurrency policy Allow", v1beta2.ConcurrencyAllow),
+		Entry("with concurrency policy Forbid", v1beta2.ConcurrencyForbid),
+		Entry("with concurrency policy Replace", v1beta2.ConcurrencyReplace),
+	)
 })

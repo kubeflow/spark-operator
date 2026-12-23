@@ -39,6 +39,11 @@ const (
 	EventSparkDriverNotFound = "SparkDriverNotFound"
 )
 
+// ScheduledSparkApplication events
+const (
+	EventScheduledSparkApplicationRunSkipped = "ScheduledSparkApplicationRunSkipped"
+)
+
 // Spark driver events
 const (
 	EventSparkDriverPending = "SparkDriverPending"

@@ -20,6 +20,7 @@ import (
 	"context"
 	"fmt"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -27,12 +28,14 @@ import (
 	_ "time/tzdata"
 
 	"github.com/robfig/cron/v3"
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	utilerrors "k8s.io/apimachinery/pkg/util/errors"
 	"k8s.io/client-go/tools/events"
 	"k8s.io/utils/clock"
 	"k8s.io/utils/ptr"
@@ -210,11 +213,26 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		}
 
 		// The run can exist already, if the status was not saved after it was started.
-		app, err := r.getStartedRun(ctx, scheduledApp, nextRunTime.Time)
+		app, err := r.getRun(ctx, scheduledApp, nextRunTime.Time)
 		if err != nil {
 			return ctrl.Result{}, err
 		}
-		if app == nil {
+		if app != nil && !isStartedBy(app, scheduledApp) {
+			// The name of this run is taken by something else. Skip the run, because waiting for the name would block all later runs.
+			scheduledApp.Status.NextRun = metav1.NewTime(schedule.Next(now))
+			if err := r.updateScheduledSparkApplicationStatus(ctx, oldScheduledApp, scheduledApp); err != nil {
+				return ctrl.Result{}, err
+			}
+			logger.Info("Skipped a run of ScheduledSparkApplication because its name is taken", "name", scheduledApp.Name, "namespace", scheduledApp.Namespace, "run", app.Name)
+			r.recorder.Eventf(scheduledApp, app, corev1.EventTypeWarning, common.EventScheduledSparkApplicationRunSkipped, "Reconcile",
+				"Skipped the run scheduled for %s: SparkApplication %s exists already and was not started by this schedule",
+				nextRunTime.UTC().Format(time.RFC3339), app.Name)
+			return ctrl.Result{RequeueAfter: schedule.Next(now).Sub(now)}, nil
+		}
+		lastRunTime := metav1.NewTime(now)
+		if app != nil {
+			lastRunTime = app.CreationTimestamp
+		} else {
 			ok, err := r.shouldStartNextRun(scheduledApp)
 			if err != nil {
 				return ctrl.Result{}, err
@@ -231,16 +249,14 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 			}
 		}
 
-		scheduledApp.Status.LastRun = metav1.NewTime(now)
+		scheduledApp.Status.LastRun = lastRunTime
 		scheduledApp.Status.LastRunName = app.Name
 		scheduledApp.Status.NextRun = metav1.NewTime(schedule.Next(now))
 		// The run has started, so save the status also when the past runs could not be cleaned up.
 		pastRunsErr := r.checkAndUpdatePastRuns(ctx, scheduledApp)
-		if err := r.updateScheduledSparkApplicationStatus(ctx, oldScheduledApp, scheduledApp); err != nil {
+		statusErr := r.updateScheduledSparkApplicationStatus(ctx, oldScheduledApp, scheduledApp)
+		if err := utilerrors.NewAggregate([]error{pastRunsErr, statusErr}); err != nil {
 			return ctrl.Result{}, err
-		}
-		if pastRunsErr != nil {
-			return ctrl.Result{}, pastRunsErr
 		}
 		return ctrl.Result{RequeueAfter: schedule.Next(now).Sub(now)}, nil
 	}
@@ -290,19 +306,21 @@ func (r *Reconciler) runName(scheduledApp *v1beta2.ScheduledSparkApplication, sc
 	return fmt.Sprintf("%s-%s", scheduledApp.Name, formatTimestamp(scheduledTime, r.options.TimestampPrecision))
 }
 
-// getStartedRun returns the run that was already started for the given time, or nil.
-func (r *Reconciler) getStartedRun(ctx context.Context, scheduledApp *v1beta2.ScheduledSparkApplication, scheduledTime time.Time) (*v1beta2.SparkApplication, error) {
+// getRun returns the SparkApplication that has the name of the run scheduled for the given time, or nil.
+func (r *Reconciler) getRun(ctx context.Context, scheduledApp *v1beta2.ScheduledSparkApplication, scheduledTime time.Time) (*v1beta2.SparkApplication, error) {
 	app := &v1beta2.SparkApplication{}
 	key := types.NamespacedName{Namespace: scheduledApp.Namespace, Name: r.runName(scheduledApp, scheduledTime)}
 	if err := r.client.Get(ctx, key, app); err != nil {
 		return nil, client.IgnoreNotFound(err)
 	}
-	for _, owner := range app.OwnerReferences {
-		if owner.UID == scheduledApp.UID {
-			return app, nil
-		}
-	}
-	return nil, nil
+	return app, nil
+}
+
+// isStartedBy returns true if the given SparkApplication is a run of the given ScheduledSparkApplication.
+func isStartedBy(app *v1beta2.SparkApplication, scheduledApp *v1beta2.ScheduledSparkApplication) bool {
+	return slices.ContainsFunc(app.OwnerReferences, func(owner metav1.OwnerReference) bool {
+		return owner.UID == scheduledApp.UID
+	})
 }
 
 func (r *Reconciler) createSparkApplication(
