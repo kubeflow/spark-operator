@@ -551,6 +551,10 @@ var _ = Describe("ScheduledSparkApplication run that was started before its stat
 		_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 		Expect(err).To(MatchError(ContainSubstring("status update failed")))
 		Expect(runs()).To(HaveLen(1))
+		// The history limit is 0, so the cleanup deletes completed runs.
+		completed := runs()[0]
+		completed.Status.AppState.State = v1beta2.ApplicationStateCompleted
+		Expect(r.client.Update(ctx, &completed)).To(Succeed())
 		started := runs()[0]
 
 		fakeClock.Step(time.Second)

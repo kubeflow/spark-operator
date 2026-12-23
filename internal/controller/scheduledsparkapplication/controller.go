@@ -416,6 +416,10 @@ func (r *Reconciler) checkAndUpdatePastRuns(ctx context.Context, scheduledApp *v
 	var completedApps []*v1beta2.SparkApplication
 	var failedApps []*v1beta2.SparkApplication
 	for _, app := range apps {
+		// The run just recorded can be completed already. Keep it until its status is saved, or it would be started again.
+		if app.Name == scheduledApp.Status.LastRunName {
+			continue
+		}
 		switch app.Status.AppState.State {
 		case v1beta2.ApplicationStateCompleted:
 			completedApps = append(completedApps, app)
