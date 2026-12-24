@@ -2,16 +2,16 @@
 name = "spark-operator-docs"
 version = "0.0.0"
 description = "Kubeflow Spark Operator documentation website"
-requires-python = ">=3.12"
+requires-python = ">=3.13"
 
 # The documentation website is built with Sphinx. Dependencies live in the
 # `docs` group and are installed with `uv sync --group docs`.
 [dependency-groups]
 docs = [
-    "sphinx>=7.2.0,<8.0.0",
+    "sphinx>=9.2.0,<10.0.0",
     "furo>=2024.8.6",
-    "myst-parser>=3.0.0,<4.0.0",
-    "sphinxcontrib-mermaid>=0.9.0,<1.0.0",
+    "myst-parser>=5.0.0,<6.0.0",
+    "sphinxcontrib-mermaid>=2.0.0,<3.0.0",
     "sphinx-copybutton>=0.5.2,<1.0.0",
     "sphinx-design>=0.6.0,<1.0.0",
     "sphinxext-opengraph>=0.9.0,<1.0.0",
