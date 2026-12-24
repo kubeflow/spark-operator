@@ -97,6 +97,20 @@ func TestScheduledSparkApplicationValidatorValidateUpdate(t *testing.T) {
 		}
 	})
 
+	t.Run("accepts updates that change a valid spec", func(t *testing.T) {
+		oldApp := newScheduledSparkApplication()
+		newApp := newScheduledSparkApplication()
+		newApp.Spec.Schedule = "@every 2h"
+
+		warnings, err := validator.ValidateUpdate(context.Background(), oldApp, newApp)
+		if err != nil {
+			t.Fatalf("expected no error, got %v", err)
+		}
+		if len(warnings) != 0 {
+			t.Fatalf("expected no warnings, got %v", warnings)
+		}
+	})
+
 	t.Run("skips validation when spec did not change even if it is invalid", func(t *testing.T) {
 		// Anti-tautology guard: prove the stale spec would be rejected, then that
 		// the unchanged-spec short-circuit returns nil.
@@ -200,14 +214,16 @@ func TestScheduledSparkApplicationValidatorValidateSchedule(t *testing.T) {
 		tzApp := newScheduledSparkApplication()
 		tzApp.Spec.Schedule = "*/5 * * * *"
 		tzApp.Spec.TimeZone = "Mars/Olympus_Mons"
-		if err := validator.validateSchedule(tzApp); !errors.Is(err, util.ErrInvalidTimeZone) {
-			t.Fatalf("expected util.ErrInvalidTimeZone, got %v", err)
+		err := validator.validateSchedule(tzApp)
+		if !errors.Is(err, ErrInvalidSchedule) || !errors.Is(err, util.ErrInvalidTimeZone) {
+			t.Fatalf("expected ErrInvalidSchedule wrapping util.ErrInvalidTimeZone, got %v", err)
 		}
 
 		cronApp := newScheduledSparkApplication()
 		cronApp.Spec.Schedule = "garbage"
-		if err := validator.validateSchedule(cronApp); !errors.Is(err, util.ErrInvalidSchedule) {
-			t.Fatalf("expected util.ErrInvalidSchedule, got %v", err)
+		err = validator.validateSchedule(cronApp)
+		if !errors.Is(err, ErrInvalidSchedule) || !errors.Is(err, util.ErrInvalidSchedule) {
+			t.Fatalf("expected ErrInvalidSchedule wrapping util.ErrInvalidSchedule, got %v", err)
 		}
 	})
 }
@@ -258,7 +274,7 @@ func TestScheduledSparkApplicationValidatorValidateHistoryLimits(t *testing.T) {
 		}
 	})
 
-	t.Run("negative limit is rejected", func(t *testing.T) {
+	t.Run("negative successful limit is rejected", func(t *testing.T) {
 		app := newScheduledSparkApplication()
 		app.Spec.SuccessfulRunHistoryLimit = ptr.To(int32(-1))
 		err := validator.validateHistoryLimits(app)
@@ -267,6 +283,18 @@ func TestScheduledSparkApplicationValidatorValidateHistoryLimits(t *testing.T) {
 		}
 		if !strings.Contains(err.Error(), "successfulRunHistoryLimit") {
 			t.Fatalf("expected message to identify successfulRunHistoryLimit, got %q", err.Error())
+		}
+	})
+
+	t.Run("negative failed limit is rejected", func(t *testing.T) {
+		app := newScheduledSparkApplication()
+		app.Spec.FailedRunHistoryLimit = ptr.To(int32(-5))
+		err := validator.validateHistoryLimits(app)
+		if !errors.Is(err, ErrInvalidHistoryLimit) {
+			t.Fatalf("expected ErrInvalidHistoryLimit, got %v", err)
+		}
+		if !strings.Contains(err.Error(), "failedRunHistoryLimit") {
+			t.Fatalf("expected message to identify failedRunHistoryLimit, got %q", err.Error())
 		}
 	})
 }
@@ -364,10 +392,23 @@ func TestScheduledSparkApplicationValidatorValidateName(t *testing.T) {
 				t.Errorf("validateName(%q) = error %v, wantError %v, got error: %v", tt.appName, hasError, tt.wantError, err)
 			}
 
+			if hasError && !errors.Is(err, ErrInvalidName) {
+				t.Errorf("validateName(%q) error = %v, want errors.Is ErrInvalidName", tt.appName, err)
+			}
+
 			if hasError && err.Error() == "" {
 				t.Errorf("validateName(%q) should return a non-empty error message, got: %v", tt.appName, err)
 			}
 		})
+	}
+}
+
+func TestScheduledSparkApplicationValidatorRequiresSparkAppValidator(t *testing.T) {
+	validator := NewScheduledSparkApplicationValidator(nil)
+	app := newScheduledSparkApplication()
+
+	if _, err := validator.ValidateCreate(context.Background(), app); err == nil || !strings.Contains(err.Error(), "template validator is not configured") {
+		t.Fatalf("expected explicit nil template validator error, got %v", err)
 	}
 }
 

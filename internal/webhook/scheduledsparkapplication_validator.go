@@ -153,15 +153,16 @@ func (v *ScheduledSparkApplicationValidator) validate(ctx context.Context, app *
 	if err := v.validateHistoryLimits(app); err != nil {
 		return err
 	}
-	if v.sparkAppValidator != nil {
-		// Validate the embedded template via the shared SparkApplication validator.
-		sparkApp := &v1beta2.SparkApplication{
-			ObjectMeta: app.ObjectMeta,
-			Spec:       app.Spec.Template,
-		}
-		if err := v.sparkAppValidator.validateSpecWithPath(ctx, sparkApp, field.NewPath("spec", "template")); err != nil {
-			return fmt.Errorf("%w: %w", ErrInvalidTemplate, err)
-		}
+	if v.sparkAppValidator == nil {
+		return errors.New("ScheduledSparkApplication template validator is not configured")
+	}
+	// Validate the embedded template via the shared SparkApplication validator.
+	sparkApp := &v1beta2.SparkApplication{
+		ObjectMeta: app.ObjectMeta,
+		Spec:       app.Spec.Template,
+	}
+	if err := v.sparkAppValidator.validateSpecWithPath(ctx, sparkApp, field.NewPath("spec", "template")); err != nil {
+		return fmt.Errorf("%w: %w", ErrInvalidTemplate, err)
 	}
 	return nil
 }
@@ -181,7 +182,7 @@ func (v *ScheduledSparkApplicationValidator) validateSchedule(app *v1beta2.Sched
 }
 
 // validateConcurrencyPolicy rejects values outside the documented set. An empty
-// value is accepted; the controller treats it as Allow (defaulter not implemented yet).
+// value is accepted for compatibility until defaulting is implemented.
 func (v *ScheduledSparkApplicationValidator) validateConcurrencyPolicy(policy v1beta2.ConcurrencyPolicy) error {
 	switch policy {
 	case "", v1beta2.ConcurrencyAllow, v1beta2.ConcurrencyForbid, v1beta2.ConcurrencyReplace:
