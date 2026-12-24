@@ -400,7 +400,9 @@ kind-load-spark-image: kind-create-cluster ## Pull the Spark runtime image and l
 	$(KIND) load image-archive --name $(KIND_CLUSTER_NAME) $(LOCALBIN)/spark-image.tar
 	rm -f $(LOCALBIN)/spark-image.tar
 	# kind exits 0 even when it registers no usable name, so check every node.
-	for node in $$($(KIND) get nodes --name $(KIND_CLUSTER_NAME)); do \
+	nodes=$$($(KIND) get nodes --name $(KIND_CLUSTER_NAME)) && [ -n "$$nodes" ] || \
+		{ echo "failed to list the nodes of kind cluster $(KIND_CLUSTER_NAME)" >&2; exit 1; }; \
+	for node in $$nodes; do \
 		docker exec "$$node" crictl inspecti $(SPARK_IMAGE_TAG) >/dev/null || \
 			{ echo "$(SPARK_IMAGE_TAG) is not on kind node $$node" >&2; exit 1; }; \
 	done
