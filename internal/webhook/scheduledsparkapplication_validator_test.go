@@ -122,6 +122,45 @@ func TestScheduledSparkApplicationValidatorValidateUpdate(t *testing.T) {
 			t.Fatalf("expected ErrInvalidSchedule, got %v", err)
 		}
 	})
+
+	t.Run("allows suspending a schedule with a legacy invalid history limit", func(t *testing.T) {
+		oldApp := newScheduledSparkApplication()
+		oldApp.Spec.SuccessfulRunHistoryLimit = ptr.To(int32(-1))
+		newApp := oldApp.DeepCopy()
+		newApp.Spec.Suspend = ptr.To(true)
+
+		if err := validator.validate(context.Background(), newApp); !errors.Is(err, ErrInvalidHistoryLimit) {
+			t.Fatalf("precondition failed: expected ErrInvalidHistoryLimit, got %v", err)
+		}
+		if _, err := validator.ValidateUpdate(context.Background(), oldApp, newApp); err != nil {
+			t.Fatalf("expected suspend-only update to be allowed, got %v", err)
+		}
+	})
+
+	t.Run("rejects unsuspending a schedule with a legacy invalid history limit", func(t *testing.T) {
+		oldApp := newScheduledSparkApplication()
+		oldApp.Spec.SuccessfulRunHistoryLimit = ptr.To(int32(-1))
+		oldApp.Spec.Suspend = ptr.To(true)
+		newApp := oldApp.DeepCopy()
+		newApp.Spec.Suspend = ptr.To(false)
+
+		_, err := validator.ValidateUpdate(context.Background(), oldApp, newApp)
+		if !errors.Is(err, ErrInvalidHistoryLimit) {
+			t.Fatalf("expected ErrInvalidHistoryLimit, got %v", err)
+		}
+	})
+
+	t.Run("rejects suspend update that also introduces an invalid policy", func(t *testing.T) {
+		oldApp := newScheduledSparkApplication()
+		newApp := newScheduledSparkApplication()
+		newApp.Spec.Suspend = ptr.To(true)
+		newApp.Spec.ConcurrencyPolicy = "MaybeSometimes"
+
+		_, err := validator.ValidateUpdate(context.Background(), oldApp, newApp)
+		if !errors.Is(err, ErrInvalidConcurrencyPolicy) {
+			t.Fatalf("expected ErrInvalidConcurrencyPolicy, got %v", err)
+		}
+	})
 }
 
 func TestScheduledSparkApplicationValidatorValidateDelete(t *testing.T) {

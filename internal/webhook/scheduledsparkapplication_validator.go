@@ -106,6 +106,12 @@ func (v *ScheduledSparkApplicationValidator) ValidateUpdate(ctx context.Context,
 		return nil, nil
 	}
 
+	// Keep schedules that predate this webhook pausable even when their spec has
+	// other fields that current validation rejects.
+	if isSuspendOnlyUpdate(oldApp.Spec, newApp.Spec) {
+		return nil, nil
+	}
+
 	if err := validateDeployMode(&newApp.Spec.Template, field.NewPath("spec", "template")); err != nil {
 		return nil, err
 	}
@@ -114,6 +120,15 @@ func (v *ScheduledSparkApplicationValidator) ValidateUpdate(ctx context.Context,
 		return nil, err
 	}
 	return nil, nil
+}
+
+// isSuspendOnlyUpdate reports whether the only spec change is turning suspend on.
+func isSuspendOnlyUpdate(oldSpec, newSpec v1beta2.ScheduledSparkApplicationSpec) bool {
+	if newSpec.Suspend == nil || !*newSpec.Suspend {
+		return false
+	}
+	newSpec.Suspend = oldSpec.Suspend
+	return equality.Semantic.DeepEqual(oldSpec, newSpec)
 }
 
 // ValidateDelete implements admission.Validator.
