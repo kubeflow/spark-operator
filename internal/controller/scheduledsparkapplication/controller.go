@@ -180,6 +180,17 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		return ctrl.Result{}, nil
 	}
 
+	// Replace can delete the active run before the new run reaches admission.
+	template := &scheduledApp.Spec.Template
+	if err := util.ValidateS3ACredentialReferences(template.SparkConf, template.HadoopConf, false); err != nil {
+		scheduledApp.Status.ScheduleState = v1beta2.ScheduleStateFailedValidation
+		scheduledApp.Status.Reason = err.Error()
+		if updateErr := r.updateScheduledSparkApplicationStatus(ctx, oldScheduledApp, scheduledApp); updateErr != nil {
+			return ctrl.Result{}, updateErr
+		}
+		return ctrl.Result{}, nil
+	}
+
 	switch scheduledApp.Status.ScheduleState {
 	case v1beta2.ScheduleStateNew, v1beta2.ScheduleStateFailedValidation:
 		now := r.clock.Now()

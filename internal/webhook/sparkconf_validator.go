@@ -20,6 +20,7 @@ import (
 	"fmt"
 
 	"github.com/kubeflow/spark-operator/v2/pkg/common"
+	"github.com/kubeflow/spark-operator/v2/pkg/util"
 )
 
 type SparkConfKeyDeniedError struct {
@@ -47,7 +48,14 @@ var deniedSparkConfKeys = map[string]string{
 	common.SparkKubernetesExecutorContainerImage: "use the image field on the CRD instead",
 }
 
-func validateSparkConf(sparkConf map[string]string, namespace string) error {
+func validateSparkConf(sparkConf, hadoopConf map[string]string, namespace string, allowPrefixedHadoopKeys bool) error {
+	if err := validateSparkConfKeys(sparkConf, namespace); err != nil {
+		return err
+	}
+	return util.ValidateS3ACredentialReferences(sparkConf, hadoopConf, allowPrefixedHadoopKeys)
+}
+
+func validateSparkConfKeys(sparkConf map[string]string, namespace string) error {
 	for key, value := range sparkConf {
 		if msg, denied := deniedSparkConfKeys[key]; denied {
 			return &SparkConfKeyDeniedError{Key: key, Message: msg}
