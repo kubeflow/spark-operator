@@ -33,6 +33,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/client-go/kubernetes/scheme"
+	"k8s.io/client-go/tools/events"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -75,7 +76,7 @@ var _ = Describe("mutateServerService", func() {
 					Namespace: conn.Namespace,
 				},
 			}
-			err := reconciler.mutateServerService(context.TODO(), conn, svc)
+			err := reconciler.mutateServerService(context.TODO(), conn, svc, nil)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(svc.Spec.Ports).To(HaveLen(4))
 
@@ -100,7 +101,7 @@ var _ = Describe("mutateServerService", func() {
 					Namespace: conn.Namespace,
 				},
 			}
-			err := reconciler.mutateServerService(context.TODO(), conn, svc)
+			err := reconciler.mutateServerService(context.TODO(), conn, svc, nil)
 			Expect(err).NotTo(HaveOccurred())
 
 			expectedPorts := map[string]int32{
@@ -116,13 +117,31 @@ var _ = Describe("mutateServerService", func() {
 			}
 		})
 
+		It("routes stable service ports to the configured Spark ports", func() {
+			pod := &corev1.Pod{Spec: corev1.PodSpec{Containers: []corev1.Container{{
+				Name:    common.SparkDriverContainerName,
+				Command: []string{"bash", "-c", sparkConnectServerEntrypointScript, sparkConnectServerProcessName},
+				Args:    []string{"--conf", sparkConnectBindingPortKey + "=16002", "--conf", common.SparkUIPortKey + "=14040"},
+			}}}}
+			svc := &corev1.Service{ObjectMeta: metav1.ObjectMeta{Namespace: conn.Namespace}}
+			Expect(reconciler.mutateServerService(context.TODO(), conn, svc, pod)).To(Succeed())
+			ports := make(map[string]corev1.ServicePort, len(svc.Spec.Ports))
+			for _, port := range svc.Spec.Ports {
+				ports[port.Name] = port
+			}
+			Expect(ports["spark-connect-server"].Port).To(Equal(int32(sparkConnectServerPort)))
+			Expect(ports["spark-connect-server"].TargetPort).To(Equal(intstr.FromInt(16002)))
+			Expect(ports["web-ui"].Port).To(Equal(common.DefaultSparkWebUIPort))
+			Expect(ports["web-ui"].TargetPort).To(Equal(intstr.FromInt(14040)))
+		})
+
 		It("should set selector labels", func() {
 			svc := &corev1.Service{
 				ObjectMeta: metav1.ObjectMeta{
 					Namespace: conn.Namespace,
 				},
 			}
-			err := reconciler.mutateServerService(context.TODO(), conn, svc)
+			err := reconciler.mutateServerService(context.TODO(), conn, svc, nil)
 			Expect(err).NotTo(HaveOccurred())
 
 			labels := GetServerSelectorLabels(conn)
@@ -149,12 +168,41 @@ var _ = Describe("mutateServerService", func() {
 					},
 				},
 			}
-			err := reconciler.mutateServerService(context.TODO(), conn, svc)
+			err := reconciler.mutateServerService(context.TODO(), conn, svc, nil)
 			Expect(err).NotTo(HaveOccurred())
 
 			// Ports should remain unchanged for existing services.
 			Expect(svc.Spec.Ports).To(HaveLen(1))
 			Expect(svc.Spec.Ports[0].Name).To(Equal("spark-connect-server"))
+		})
+
+		It("follows the running pod's ports when it is replaced", func() {
+			conn.Spec.SparkConf = map[string]string{sparkConnectBindingPortKey: "16002", common.SparkUIPortKey: "14040"}
+			pod := &corev1.Pod{Spec: corev1.PodSpec{Containers: []corev1.Container{{
+				Name:    common.SparkDriverContainerName,
+				Command: []string{"bash", "-c", sparkConnectServerEntrypointScript, sparkConnectServerProcessName},
+				Args:    []string{"--master", "k8s://https://127.0.0.1:443"},
+			}}}}
+			svc := &corev1.Service{ObjectMeta: metav1.ObjectMeta{Namespace: conn.Namespace}}
+			Expect(reconciler.mutateServerService(context.TODO(), conn, svc, pod)).To(Succeed())
+			svc.CreationTimestamp = metav1.Now()
+			Expect(reconciler.mutateServerService(context.TODO(), conn, svc, pod)).To(Succeed())
+			Expect(svc.Spec.Ports[3].TargetPort).To(Equal(intstr.FromInt(sparkConnectServerPort)))
+			Expect(svc.Spec.Ports[2].TargetPort).To(Equal(intstr.FromInt32(common.DefaultSparkWebUIPort)))
+
+			pod.Spec.Containers[0].Args = append(pod.Spec.Containers[0].Args,
+				"--conf", sparkConnectBindingPortKey+"=16002", "--conf", common.SparkUIPortKey+"=14040")
+			Expect(reconciler.mutateServerService(context.TODO(), conn, svc, pod)).To(Succeed())
+			Expect(svc.Spec.Ports[3].Port).To(Equal(int32(sparkConnectServerPort)))
+			Expect(svc.Spec.Ports[3].TargetPort).To(Equal(intstr.FromInt(16002)))
+			Expect(svc.Spec.Ports[2].Port).To(Equal(common.DefaultSparkWebUIPort))
+			Expect(svc.Spec.Ports[2].TargetPort).To(Equal(intstr.FromInt(14040)))
+
+			// A replacement pod without port arguments may load its ports from Spark defaults.
+			pod.Spec.Containers[0].Args = []string{"--master", "k8s://https://127.0.0.1:443"}
+			Expect(reconciler.mutateServerService(context.TODO(), conn, svc, pod)).To(Succeed())
+			Expect(svc.Spec.Ports[3].TargetPort).To(Equal(intstr.FromInt(16002)))
+			Expect(svc.Spec.Ports[2].TargetPort).To(Equal(intstr.FromInt(14040)))
 		})
 	})
 })
@@ -198,6 +246,163 @@ var _ = Describe("mutateServerPod", func() {
 	})
 
 	Context("when creating a new server pod", func() {
+		It("restores only managed targets when a replacement declares the defaults", func() {
+			ctx := context.TODO()
+			svc := &corev1.Service{ObjectMeta: metav1.ObjectMeta{
+				Namespace: conn.Namespace, Annotations: map[string]string{"example.com/keep": "yes"},
+			}}
+			conn.Spec.SparkConf = map[string]string{sparkConnectBindingPortKey: "16002", common.SparkUIPortKey: "14040"}
+			pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: conn.Namespace}}
+			Expect(reconciler.mutateServerPod(ctx, conn, pod)).To(Succeed())
+			Expect(reconciler.mutateServerService(ctx, conn, svc, pod)).To(Succeed())
+			svc.CreationTimestamp = metav1.Now()
+			Expect(svc.Spec.Ports[3].TargetPort).To(Equal(intstr.FromInt(16002)))
+			Expect(svc.Spec.Ports[2].TargetPort).To(Equal(intstr.FromInt(14040)))
+
+			conn.Spec.SparkConf = nil
+			replacement := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: conn.Namespace}}
+			Expect(reconciler.mutateServerPod(ctx, conn, replacement)).To(Succeed())
+			unknown := replacement.DeepCopy()
+			unknown.Spec.Containers[0].Args = append(unknown.Spec.Containers[0].Args,
+				"--conf", sparkConnectBindingPortKey+"=$(GRPC_PORT)", "--conf", common.SparkUIPortKey+"=0")
+			Expect(reconciler.mutateServerService(ctx, conn, svc, unknown)).To(Succeed())
+			Expect(svc.Spec.Ports[3].TargetPort).To(Equal(intstr.FromInt(16002)))
+			Expect(svc.Spec.Ports[2].TargetPort).To(Equal(intstr.FromInt(14040)))
+
+			custom := replacement.DeepCopy()
+			custom.Spec.Containers[0].ReadinessProbe.TCPSocket.Port = intstr.FromInt(16002)
+			Expect(reconciler.mutateServerService(ctx, conn, svc, custom)).To(Succeed())
+			Expect(svc.Spec.Ports[3].TargetPort).To(Equal(intstr.FromInt(16002)))
+
+			manual := svc.DeepCopy()
+			manual.Spec.Ports[3].TargetPort = intstr.FromInt(17002)
+			manual.Spec.Ports[2].TargetPort = intstr.FromString("custom-ui")
+			Expect(reconciler.mutateServerService(ctx, conn, manual, replacement)).To(Succeed())
+			Expect(manual.Spec.Ports[3].TargetPort).To(Equal(intstr.FromInt(17002)))
+			Expect(manual.Spec.Ports[2].TargetPort).To(Equal(intstr.FromString("custom-ui")))
+			Expect(manual.Annotations).To(Equal(map[string]string{"example.com/keep": "yes"}))
+
+			Expect(reconciler.mutateServerService(ctx, conn, svc, replacement)).To(Succeed())
+			Expect(svc.Spec.Ports[3].TargetPort).To(Equal(intstr.FromInt(sparkConnectServerPort)))
+			Expect(svc.Spec.Ports[2].TargetPort).To(Equal(intstr.FromInt32(common.DefaultSparkWebUIPort)))
+			Expect(svc.Annotations).To(Equal(map[string]string{"example.com/keep": "yes"}))
+			stable := svc.DeepCopy()
+			Expect(reconciler.mutateServerService(ctx, conn, svc, replacement)).To(Succeed())
+			Expect(svc).To(Equal(stable))
+		})
+
+		DescribeTable("retains managed targets when replacement ports are ambiguous", func(mountDefaults, declarePorts bool) {
+			ctx := context.TODO()
+			svc := &corev1.Service{ObjectMeta: metav1.ObjectMeta{Namespace: conn.Namespace}}
+			conn.Spec.SparkConf = map[string]string{sparkConnectBindingPortKey: "16002", common.SparkUIPortKey: "14040"}
+			original := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: conn.Namespace}}
+			Expect(reconciler.mutateServerPod(ctx, conn, original)).To(Succeed())
+			Expect(reconciler.mutateServerService(ctx, conn, svc, original)).To(Succeed())
+			svc.CreationTimestamp = metav1.Now()
+
+			conn.Spec.SparkConf = nil
+			template := &corev1.PodTemplateSpec{Spec: corev1.PodSpec{
+				Containers: []corev1.Container{{Name: common.SparkDriverContainerName}},
+			}}
+			driver := &template.Spec.Containers[0]
+			if mountDefaults {
+				template.Spec.Volumes = []corev1.Volume{{Name: "defaults", VolumeSource: corev1.VolumeSource{
+					ConfigMap: &corev1.ConfigMapVolumeSource{LocalObjectReference: corev1.LocalObjectReference{Name: "custom-ports"}},
+				}}}
+				driver.VolumeMounts = []corev1.VolumeMount{{
+					Name: "defaults", MountPath: "/opt/spark/conf/spark-defaults.conf", SubPath: "spark-defaults.conf",
+				}}
+			}
+			if declarePorts {
+				driver.Ports = []corev1.ContainerPort{
+					{Name: "custom-ui", ContainerPort: 14040, Protocol: corev1.ProtocolTCP},
+					{Name: "custom-grpc", ContainerPort: 16002, Protocol: corev1.ProtocolTCP},
+				}
+			}
+			conn.Spec.Server.Template = template
+			replacement := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: conn.Namespace}}
+			Expect(reconciler.mutateServerPod(ctx, conn, replacement)).To(Succeed())
+			container := replacement.Spec.Containers[0]
+			Expect(container.Ports).To(ContainElements(HaveField("ContainerPort", int32(4040)), HaveField("ContainerPort", int32(15002))))
+			Expect(container.ReadinessProbe.TCPSocket.Port).To(Equal(intstr.FromInt(15002)))
+			Expect(reconciler.mutateServerService(ctx, conn, svc, replacement)).To(Succeed())
+			Expect(svc.Spec.Ports[3].TargetPort).To(Equal(intstr.FromInt(16002)))
+			Expect(svc.Spec.Ports[2].TargetPort).To(Equal(intstr.FromInt(14040)))
+		},
+			Entry("with mounted defaults and template ports", true, true),
+			Entry("with mounted defaults alone", true, false),
+			Entry("with template ports alone", false, true),
+		)
+
+		It("warns once about invalid literal ports without disclosing their values", func() {
+			rec := events.NewFakeRecorder(8)
+			reconciler.recorder = rec
+			conn.Spec.SparkConf = map[string]string{sparkConnectBindingPortKey: "bad-value", common.SparkUIPortKey: "65536"}
+			pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: conn.Namespace}}
+			Expect(reconciler.mutateServerPod(context.TODO(), conn, pod)).To(Succeed())
+			for _, key := range []string{sparkConnectBindingPortKey, common.SparkUIPortKey} {
+				Expect(rec.Events).To(Receive(And(ContainSubstring("Warning"), ContainSubstring(key),
+					Not(ContainSubstring("bad-value")), Not(ContainSubstring("65536")))))
+			}
+			pod.CreationTimestamp = metav1.Now()
+			Expect(reconciler.mutateServerPod(context.TODO(), conn, pod)).To(Succeed())
+			Expect(rec.Events).NotTo(Receive())
+		})
+
+		It("leaves variable ports for runtime expansion", func() {
+			rec := events.NewFakeRecorder(4)
+			reconciler.recorder = rec
+			conn.Spec.SparkConf = map[string]string{sparkConnectBindingPortKey: "$(GRPC_PORT)", common.SparkUIPortKey: "${env:UI_PORT}"}
+			pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: conn.Namespace}}
+			Expect(reconciler.mutateServerPod(context.TODO(), conn, pod)).To(Succeed())
+			Expect(pod.Spec.Containers[0].Args).To(ContainElements(sparkConnectBindingPortKey+"=$(GRPC_PORT)", common.SparkUIPortKey+"=${env:UI_PORT}"))
+			Expect(rec.Events).NotTo(Receive())
+		})
+
+		It("declares the Spark ports without duplicating a TCP port supplied by the template", func() {
+			userPort := corev1.ContainerPort{Name: "grpc", ContainerPort: sparkConnectServerPort, Protocol: corev1.ProtocolTCP}
+			conn.Spec.Server.Template = &corev1.PodTemplateSpec{Spec: corev1.PodSpec{
+				Containers: []corev1.Container{{Name: common.SparkDriverContainerName, Ports: []corev1.ContainerPort{userPort}}},
+			}}
+			pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: conn.Namespace}}
+
+			Expect(reconciler.mutateServerPod(context.TODO(), conn, pod)).To(Succeed())
+			Expect(pod.Spec.Containers[0].Ports).To(ConsistOf(
+				userPort,
+				corev1.ContainerPort{ContainerPort: 7078, Protocol: corev1.ProtocolTCP},
+				corev1.ContainerPort{ContainerPort: 7079, Protocol: corev1.ProtocolTCP},
+				corev1.ContainerPort{ContainerPort: 4040, Protocol: corev1.ProtocolTCP},
+			))
+		})
+
+		It("declares the configured Spark UI port instead of the default", func() {
+			conn.Spec.SparkConf = map[string]string{common.SparkUIPortKey: "14040"}
+			pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: conn.Namespace}}
+
+			Expect(reconciler.mutateServerPod(context.TODO(), conn, pod)).To(Succeed())
+			ports := pod.Spec.Containers[0].Ports
+			Expect(ports).To(ContainElement(corev1.ContainerPort{ContainerPort: 14040, Protocol: corev1.ProtocolTCP}))
+			Expect(ports).NotTo(ContainElement(corev1.ContainerPort{ContainerPort: 4040, Protocol: corev1.ProtocolTCP}))
+		})
+
+		It("declares a configured gRPC port and omits the disabled UI port", func() {
+			conn.Spec.SparkConf = map[string]string{
+				sparkConnectBindingPortKey: "16002",
+				"spark.ui.enabled":         "false",
+			}
+			pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: conn.Namespace}}
+
+			Expect(reconciler.mutateServerPod(context.TODO(), conn, pod)).To(Succeed())
+			container := pod.Spec.Containers[0]
+			Expect(container.Ports).To(ConsistOf(
+				corev1.ContainerPort{ContainerPort: 7078, Protocol: corev1.ProtocolTCP},
+				corev1.ContainerPort{ContainerPort: 7079, Protocol: corev1.ProtocolTCP},
+				corev1.ContainerPort{ContainerPort: 16002, Protocol: corev1.ProtocolTCP},
+			))
+			Expect(container.StartupProbe.TCPSocket.Port).To(Equal(intstr.FromInt(16002)))
+			Expect(container.ReadinessProbe.TCPSocket.Port).To(Equal(intstr.FromInt(16002)))
+		})
+
 		It("should pass each generated option as a separate container argument", func() {
 			redactionRegex := "(?i)secret|password|token|access[.]key"
 			conn.Spec.SparkConf = map[string]string{
