@@ -612,14 +612,16 @@ func (r *Reconciler) mutateServerService(_ context.Context, conn *v1alpha1.Spark
 				AppProtocol: ptr.To("grpc"),
 			},
 		}
+	}
 
-		// Set pod label selector on server service.
-		if svc.Spec.Selector == nil {
-			svc.Spec.Selector = map[string]string{}
-		}
-		for key, val := range GetServerSelectorLabels(conn) {
-			svc.Spec.Selector[key] = val
-		}
+	// The server pod is not rebuilt when spec.sparkVersion changes, so the selector must not
+	// depend on it. Services created by older operator versions still carry that key.
+	if svc.Spec.Selector == nil {
+		svc.Spec.Selector = map[string]string{}
+	}
+	delete(svc.Spec.Selector, common.LabelSparkVersion)
+	for key, val := range GetServerSelectorLabels(conn) {
+		svc.Spec.Selector[key] = val
 	}
 
 	// Set labels on server service.
