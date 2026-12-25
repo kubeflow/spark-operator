@@ -145,6 +145,8 @@ func mutateSparkPod(pod *corev1.Pod, app *v1beta2.SparkApplication) error {
 		addTerminationGracePeriodSeconds,
 		addPodLifeCycleConfig,
 		addShareProcessNamespace,
+		// Must run last, when all containers and generated volumes are in the pod.
+		addMissingVolumes,
 	}
 
 	for _, option := range options {
@@ -197,6 +199,22 @@ func addVolumes(pod *corev1.Pod, app *v1beta2.SparkApplication) error {
 				addedVolumeMap[m.Name] = v
 			}
 			_ = addVolumeMount(pod, m)
+		}
+	}
+	return nil
+}
+
+// addMissingVolumes adds the volumes from spec.volumes that a container mounts but the pod does not have.
+func addMissingVolumes(pod *corev1.Pod, app *v1beta2.SparkApplication) error {
+	for _, container := range slices.Concat(pod.Spec.InitContainers, pod.Spec.Containers) {
+		for _, m := range container.VolumeMounts {
+			hasName := func(v corev1.Volume) bool { return v.Name == m.Name }
+			if slices.ContainsFunc(pod.Spec.Volumes, hasName) {
+				continue
+			}
+			if i := slices.IndexFunc(app.Spec.Volumes, hasName); i >= 0 {
+				_ = addVolume(pod, app.Spec.Volumes[i])
+			}
 		}
 	}
 	return nil
