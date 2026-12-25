@@ -19,6 +19,7 @@ package webhook
 import (
 	"errors"
 	"fmt"
+	stdpath "path"
 	"strings"
 
 	"k8s.io/apimachinery/pkg/util/validation"
@@ -97,16 +98,18 @@ func validateConfigMapList(path *field.Path, configMaps []v1beta2.NamePath, rese
 		}
 
 		pathField := path.Index(i).Child("path")
-		switch {
-		case configMap.Path == "":
+		if configMap.Path == "" {
 			errs = append(errs, fmt.Errorf("%s must not be empty", pathField))
 			continue
-		case seen[configMap.Path]:
-			errs = append(errs, fmt.Errorf("%s has duplicate mount path %q", pathField, configMap.Path))
-		case reserved[configMap.Path] != "":
-			errs = append(errs, fmt.Errorf("%s has mount path %q reserved for %s", pathField, configMap.Path, reserved[configMap.Path]))
 		}
-		seen[configMap.Path] = true
+		cleanPath := stdpath.Clean(configMap.Path)
+		switch {
+		case seen[cleanPath]:
+			errs = append(errs, fmt.Errorf("%s has duplicate mount path %q", pathField, configMap.Path))
+		case reserved[cleanPath] != "":
+			errs = append(errs, fmt.Errorf("%s has mount path %q reserved for %s", pathField, configMap.Path, reserved[cleanPath]))
+		}
+		seen[cleanPath] = true
 	}
 	return errs
 }

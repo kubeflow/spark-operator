@@ -559,6 +559,47 @@ func TestSparkApplicationValidatorValidateCreate_ConfigMapNames(t *testing.T) {
 			wantErrors: []string{`spec.driver.configMaps[1].path has duplicate mount path "/etc/spark/conf"`},
 		},
 		{
+			name: "duplicate driver ConfigMap mount paths after normalization",
+			mutate: func(app *v1beta2.SparkApplication) {
+				app.Spec.Driver.ConfigMaps = []v1beta2.NamePath{
+					{Name: "spark-conf", Path: "/tmp/conf"},
+					{Name: "other-conf", Path: "/tmp/conf/"},
+					{Name: "third-conf", Path: "/tmp//conf/."},
+				}
+			},
+			wantErrors: []string{
+				`spec.driver.configMaps[1].path has duplicate mount path "/tmp/conf/"`,
+				`spec.driver.configMaps[2].path has duplicate mount path "/tmp//conf/."`,
+			},
+		},
+		{
+			name: "driver ConfigMap mount path with trailing slash collides with sparkConfigMap",
+			mutate: func(app *v1beta2.SparkApplication) {
+				app.Spec.SparkConfigMap = ptr.To("spark-conf")
+				app.Spec.Driver.ConfigMaps = []v1beta2.NamePath{{Name: "other-conf", Path: "/etc/spark/conf/"}}
+			},
+			wantErrors: []string{`spec.driver.configMaps[0].path has mount path "/etc/spark/conf/" reserved for sparkConfigMap`},
+		},
+		{
+			name: "executor ConfigMap mount path with redundant separators collides with hadoopConfigMap",
+			mutate: func(app *v1beta2.SparkApplication) {
+				app.Spec.HadoopConfigMap = ptr.To("hadoop-conf")
+				app.Spec.Executor.ConfigMaps = []v1beta2.NamePath{{Name: "other-conf", Path: "/etc/hadoop//conf/."}}
+			},
+			wantErrors: []string{`spec.executor.configMaps[0].path has mount path "/etc/hadoop//conf/." reserved for hadoopConfigMap`},
+		},
+		{
+			name: "driver ConfigMap mount path with dot-dot segment collides with Prometheus ConfigMap",
+			mutate: func(app *v1beta2.SparkApplication) {
+				app.Spec.Monitoring = &v1beta2.MonitoringSpec{
+					ExposeDriverMetrics: true,
+					Prometheus:          &v1beta2.PrometheusSpec{JmxExporterJar: "/prometheus/jmx_prometheus_javaagent.jar"},
+				}
+				app.Spec.Driver.ConfigMaps = []v1beta2.NamePath{{Name: "other-conf", Path: "/etc/metrics/sub/../conf"}}
+			},
+			wantErrors: []string{`spec.driver.configMaps[0].path has mount path "/etc/metrics/sub/../conf" reserved for monitoring.prometheus`},
+		},
+		{
 			name: "same ConfigMap in both driver and executor",
 			mutate: func(app *v1beta2.SparkApplication) {
 				app.Spec.Driver.ConfigMaps = configMapRefs("spark-conf")
