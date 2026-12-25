@@ -25,6 +25,7 @@ import (
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -125,7 +126,7 @@ func mutateSparkPod(pod *corev1.Pod, app *v1beta2.SparkApplication) error {
 		addHadoopConfigMap,
 		addSparkConfigMap,
 		addGeneralConfigMaps,
-		// Must run before addVolumes, which skips volumes the pod already has.
+		// Must run before addVolumes, which checks for volumes the pod already has.
 		addPrometheusConfig,
 		addVolumes,
 		addContainerPorts,
@@ -195,8 +196,8 @@ func addVolumes(pod *corev1.Pod, app *v1beta2.SparkApplication) error {
 		}
 
 		if v, ok := volumeMap[m.Name]; ok {
-			if !hasVolume(pod, m.Name) {
-				_ = addVolume(pod, v)
+			if err := addVolumeIfMissing(pod, v); err != nil {
+				return err
 			}
 			_ = addVolumeMount(pod, m)
 		}
@@ -205,8 +206,13 @@ func addVolumes(pod *corev1.Pod, app *v1beta2.SparkApplication) error {
 	// The API server rejects a pod if an init container or sidecar mounts a volume the pod does not have.
 	for _, container := range extraContainers {
 		for _, m := range container.VolumeMounts {
-			if v, ok := volumeMap[m.Name]; ok && !hasVolume(pod, m.Name) {
-				_ = addVolume(pod, v)
+			v, ok := volumeMap[m.Name]
+			// Spark builds the local dir volumes itself, so their sources can differ from the spec.
+			if !ok || (strings.HasPrefix(m.Name, common.SparkLocalDirVolumePrefix) && hasVolume(pod, m.Name)) {
+				continue
+			}
+			if err := addVolumeIfMissing(pod, v); err != nil {
+				return err
 			}
 		}
 	}
@@ -216,6 +222,21 @@ func addVolumes(pod *corev1.Pod, app *v1beta2.SparkApplication) error {
 func addVolume(pod *corev1.Pod, volume corev1.Volume) error {
 	pod.Spec.Volumes = append(pod.Spec.Volumes, volume)
 	return nil
+}
+
+// addVolumeIfMissing returns an error if the pod has a volume with the same name but a different source.
+func addVolumeIfMissing(pod *corev1.Pod, volume corev1.Volume) error {
+	for _, existing := range pod.Spec.Volumes {
+		if existing.Name != volume.Name {
+			continue
+		}
+		// DeepDerivative ignores unset fields, which the API server may have defaulted in the pod.
+		if !equality.Semantic.DeepDerivative(volume.VolumeSource, existing.VolumeSource) {
+			return fmt.Errorf("volume %q in spec.volumes conflicts with a different volume of the same name in the pod", volume.Name)
+		}
+		return nil
+	}
+	return addVolume(pod, volume)
 }
 
 func addVolumeMount(pod *corev1.Pod, mount corev1.VolumeMount) error {

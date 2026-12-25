@@ -28,6 +28,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/validation"
+	"k8s.io/utils/ptr"
 
 	"github.com/kubeflow/spark-operator/v2/api/v1beta2"
 	"github.com/kubeflow/spark-operator/v2/pkg/common"
@@ -357,9 +358,15 @@ func TestPatchSparkPod_InitContainerAndSidecarVolumes(t *testing.T) {
 		},
 		{
 			name:            "volume already in the pod is not added again",
-			existingVolumes: []corev1.Volume{newVolume("spark-local-dir-1")},
+			existingVolumes: []corev1.Volume{newVolume("creds")},
+			sidecars:        []corev1.Container{newContainer("sidecar", "creds")},
+			wantVolumes:     []corev1.Volume{newVolume("creds")},
+		},
+		{
+			name:            "local dir volume built by Spark is kept",
+			existingVolumes: []corev1.Volume{{Name: "spark-local-dir-1"}},
 			sidecars:        []corev1.Container{newContainer("sidecar", "spark-local-dir-1")},
-			wantVolumes:     []corev1.Volume{newVolume("spark-local-dir-1")},
+			wantVolumes:     []corev1.Volume{{Name: "spark-local-dir-1"}},
 		},
 		{
 			name:     "mount without a matching volume in the spec is ignored",
@@ -412,59 +419,110 @@ func TestPatchSparkPod_InitContainerAndSidecarVolumes(t *testing.T) {
 	}
 }
 
-func TestPatchSparkPod_VolumeNamedLikePrometheusVolume(t *testing.T) {
-	app := &v1beta2.SparkApplication{
-		ObjectMeta: metav1.ObjectMeta{Name: "spark-test", UID: "spark-test-1"},
-		Spec: v1beta2.SparkApplicationSpec{
-			Monitoring: &v1beta2.MonitoringSpec{
-				ExposeDriverMetrics:   true,
-				ExposeExecutorMetrics: true,
-				Prometheus:            &v1beta2.PrometheusSpec{JmxExporterJar: "/prometheus/exporter.jar"},
-			},
+func TestPatchSparkPod_VolumeAlreadyInPod(t *testing.T) {
+	configMapSource := func(name string, defaultMode *int32) corev1.VolumeSource {
+		return corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{
+			LocalObjectReference: corev1.LocalObjectReference{Name: name},
+			DefaultMode:          defaultMode,
+		}}
+	}
+	emptyDirSource := corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}
+	monitoring := &v1beta2.MonitoringSpec{
+		ExposeDriverMetrics:   true,
+		ExposeExecutorMetrics: true,
+		Prometheus:            &v1beta2.PrometheusSpec{JmxExporterJar: "/prometheus/exporter.jar"},
+	}
+
+	tests := []struct {
+		name       string
+		volumeName string
+		declared   corev1.VolumeSource
+		existing   *corev1.VolumeSource
+		monitoring *v1beta2.MonitoringSpec
+		wantErr    bool
+	}{
+		{
+			name:       "same source with API server defaults",
+			volumeName: "shared",
+			declared:   configMapSource("shared", nil),
+			existing:   ptr.To(configMapSource("shared", ptr.To[int32](420))),
+		},
+		{
+			name:       "different ConfigMap",
+			volumeName: "shared",
+			declared:   configMapSource("shared", nil),
+			existing:   ptr.To(configMapSource("other", nil)),
+			wantErr:    true,
+		},
+		{
+			name:       "different volume type",
+			volumeName: "shared",
+			declared:   emptyDirSource,
+			existing:   ptr.To(configMapSource("shared", nil)),
+			wantErr:    true,
+		},
+		{
+			name:       "same source as the generated Prometheus volume",
+			volumeName: "spark-test-prom-conf-vol",
+			declared:   configMapSource("spark-test-prom-conf", nil),
+			monitoring: monitoring,
+		},
+		{
+			name:       "different source than the generated Prometheus volume",
+			volumeName: "spark-test-prom-conf-vol",
+			declared:   emptyDirSource,
+			monitoring: monitoring,
+			wantErr:    true,
 		},
 	}
-	configMapName := util.GetPrometheusConfigMapName(app)
-	volumeName := getConfigMapVolumeName(configMapName)
-	app.Spec.Volumes = []corev1.Volume{{
-		Name:         volumeName,
-		VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}},
-	}}
-	mounts := []corev1.VolumeMount{{Name: volumeName, MountPath: "/data"}}
-	containers := []corev1.Container{{Name: "extra", Image: "busybox:1.36", VolumeMounts: mounts}}
 
-	podSpecs := map[string]v1beta2.SparkPodSpec{
-		"spark container": {VolumeMounts: mounts},
-		"init container":  {InitContainers: containers},
-		"sidecar":         {Sidecars: containers},
-	}
 	for _, role := range []string{common.SparkRoleDriver, common.SparkRoleExecutor} {
-		for name, podSpec := range podSpecs {
-			t.Run(role+"/"+name, func(t *testing.T) {
-				app := app.DeepCopy()
-				containerName := common.SparkDriverContainerName
-				if role == common.SparkRoleDriver {
-					app.Spec.Driver.SparkPodSpec = podSpec
-				} else {
-					app.Spec.Executor.SparkPodSpec = podSpec
-					containerName = common.SparkExecutorContainerName
-				}
-				pod := &corev1.Pod{
-					ObjectMeta: metav1.ObjectMeta{
-						Name:   "spark-pod",
-						Labels: map[string]string{common.LabelSparkRole: role},
-					},
-					Spec: corev1.PodSpec{
-						Containers: []corev1.Container{{Name: containerName, Image: "spark:latest"}},
-					},
-				}
+		for _, tt := range tests {
+			mounts := []corev1.VolumeMount{{Name: tt.volumeName, MountPath: "/data"}}
+			containers := []corev1.Container{{Name: "extra", Image: "busybox:1.36", VolumeMounts: mounts}}
+			for mountedBy, podSpec := range map[string]v1beta2.SparkPodSpec{
+				"spark container": {VolumeMounts: mounts},
+				"init container":  {InitContainers: containers},
+				"sidecar":         {Sidecars: containers},
+			} {
+				t.Run(role+"/"+tt.name+"/"+mountedBy, func(t *testing.T) {
+					app := &v1beta2.SparkApplication{
+						ObjectMeta: metav1.ObjectMeta{Name: "spark-test", UID: "spark-test-1"},
+						Spec: v1beta2.SparkApplicationSpec{
+							Volumes:    []corev1.Volume{{Name: tt.volumeName, VolumeSource: tt.declared}},
+							Monitoring: tt.monitoring,
+						},
+					}
+					containerName := common.SparkDriverContainerName
+					if role == common.SparkRoleDriver {
+						app.Spec.Driver.SparkPodSpec = podSpec
+					} else {
+						app.Spec.Executor.SparkPodSpec = podSpec
+						containerName = common.SparkExecutorContainerName
+					}
+					pod := &corev1.Pod{
+						ObjectMeta: metav1.ObjectMeta{
+							Name:   "spark-pod",
+							Labels: map[string]string{common.LabelSparkRole: role},
+						},
+						Spec: corev1.PodSpec{
+							Containers: []corev1.Container{{Name: containerName, Image: "spark:latest"}},
+						},
+					}
+					if tt.existing != nil {
+						pod.Spec.Volumes = []corev1.Volume{{Name: tt.volumeName, VolumeSource: *tt.existing}}
+					}
 
-				modifiedPod, err := getModifiedPod(pod, app)
+					modifiedPod, err := getModifiedPod(pod, app)
 
-				assert.NoError(t, err)
-				if assert.Len(t, modifiedPod.Spec.Volumes, 1) && assert.NotNil(t, modifiedPod.Spec.Volumes[0].ConfigMap) {
-					assert.Equal(t, configMapName, modifiedPod.Spec.Volumes[0].ConfigMap.Name)
-				}
-			})
+					if tt.wantErr {
+						assert.ErrorContains(t, err, tt.volumeName)
+						return
+					}
+					assert.NoError(t, err)
+					assert.Len(t, modifiedPod.Spec.Volumes, 1)
+				})
+			}
 		}
 	}
 }
