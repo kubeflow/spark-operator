@@ -317,6 +317,7 @@ func (r *Reconciler) getRun(ctx context.Context, scheduledApp *v1beta2.Scheduled
 }
 
 // isStartedBy returns true if the given SparkApplication is a run of the given ScheduledSparkApplication.
+// Scheduled runs have an owner reference without the controller flag.
 func isStartedBy(app *v1beta2.SparkApplication, scheduledApp *v1beta2.ScheduledSparkApplication) bool {
 	return slices.ContainsFunc(app.OwnerReferences, func(owner metav1.OwnerReference) bool {
 		return owner.UID == scheduledApp.UID
@@ -363,16 +364,19 @@ func (r *Reconciler) shouldStartNextRun(scheduledApp *v1beta2.ScheduledSparkAppl
 		return true, nil
 	}
 
-	sortSparkApplicationsInPlace(apps)
-	// The last run (most recently started) is the first one in the sorted slice.
-	lastRun := apps[0]
 	switch scheduledApp.Spec.ConcurrencyPolicy {
 	case v1beta2.ConcurrencyAllow:
 		return true, nil
 	case v1beta2.ConcurrencyForbid:
-		return r.hasLastRunFinished(lastRun), nil
+		for _, app := range apps {
+			if !r.hasLastRunFinished(app) && isStartedBy(app, scheduledApp) {
+				return false, nil
+			}
+		}
+		return true, nil
 	case v1beta2.ConcurrencyReplace:
-		if err := r.killLastRunIfNotFinished(lastRun); err != nil {
+		sortSparkApplicationsInPlace(apps)
+		if err := r.killLastRunIfNotFinished(apps[0]); err != nil {
 			return false, err
 		}
 		return true, nil
@@ -479,7 +483,7 @@ func (r *Reconciler) updateScheduledSparkApplicationStatus(ctx context.Context, 
 	return nil
 }
 
-// listSparkApplications lists SparkApplications that are owned by the given ScheduledSparkApplication and sort them by decreasing order of creation timestamp.
+// listSparkApplications lists SparkApplications with the schedule's name label in its namespace.
 func (r *Reconciler) listSparkApplications(app *v1beta2.ScheduledSparkApplication) ([]*v1beta2.SparkApplication, error) {
 	set := labels.Set{common.LabelScheduledSparkAppName: app.Name}
 	appList := &v1beta2.SparkApplicationList{}
