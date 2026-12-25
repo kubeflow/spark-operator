@@ -312,6 +312,106 @@ func TestPatchSparkPod_Volumes(t *testing.T) {
 	assert.Equal(t, app.Spec.Driver.VolumeMounts[1], modifiedPod.Spec.Containers[0].VolumeMounts[2])
 }
 
+func TestPatchSparkPod_InitContainerAndSidecarVolumes(t *testing.T) {
+	newVolume := func(name string) corev1.Volume {
+		return corev1.Volume{
+			Name:         name,
+			VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: name}},
+		}
+	}
+	newContainer := func(name string, volumeNames ...string) corev1.Container {
+		container := corev1.Container{Name: name, Image: "busybox:1.36"}
+		for _, volumeName := range volumeNames {
+			container.VolumeMounts = append(container.VolumeMounts, corev1.VolumeMount{
+				Name:      volumeName,
+				MountPath: "/etc/" + volumeName,
+			})
+		}
+		return container
+	}
+
+	tests := []struct {
+		name            string
+		existingVolumes []corev1.Volume
+		sparkMounts     []corev1.VolumeMount
+		initContainers  []corev1.Container
+		sidecars        []corev1.Container
+		wantVolumes     []corev1.Volume
+	}{
+		{
+			name:           "volume mounted only by an init container",
+			initContainers: []corev1.Container{newContainer("init", "creds")},
+			wantVolumes:    []corev1.Volume{newVolume("creds")},
+		},
+		{
+			name:        "volume mounted only by a sidecar",
+			sidecars:    []corev1.Container{newContainer("sidecar", "creds")},
+			wantVolumes: []corev1.Volume{newVolume("creds")},
+		},
+		{
+			name:           "volume shared by all containers is added once",
+			sparkMounts:    []corev1.VolumeMount{{Name: "creds", MountPath: "/etc/creds"}},
+			initContainers: []corev1.Container{newContainer("init", "creds")},
+			sidecars:       []corev1.Container{newContainer("sidecar", "creds")},
+			wantVolumes:    []corev1.Volume{newVolume("creds")},
+		},
+		{
+			name:            "volume already in the pod is not added again",
+			existingVolumes: []corev1.Volume{newVolume("spark-local-dir-1")},
+			sidecars:        []corev1.Container{newContainer("sidecar", "spark-local-dir-1")},
+			wantVolumes:     []corev1.Volume{newVolume("spark-local-dir-1")},
+		},
+		{
+			name:     "mount without a matching volume in the spec is ignored",
+			sidecars: []corev1.Container{newContainer("sidecar", "unknown")},
+		},
+	}
+
+	for _, role := range []string{common.SparkRoleDriver, common.SparkRoleExecutor} {
+		for _, tt := range tests {
+			t.Run(role+"/"+tt.name, func(t *testing.T) {
+				podSpec := v1beta2.SparkPodSpec{
+					VolumeMounts:   tt.sparkMounts,
+					InitContainers: tt.initContainers,
+					Sidecars:       tt.sidecars,
+				}
+				app := &v1beta2.SparkApplication{
+					ObjectMeta: metav1.ObjectMeta{Name: "spark-test", UID: "spark-test-1"},
+					Spec: v1beta2.SparkApplicationSpec{
+						Volumes: []corev1.Volume{newVolume("creds"), newVolume("spark-local-dir-1"), newVolume("unused")},
+					},
+				}
+				containerName := common.SparkDriverContainerName
+				if role == common.SparkRoleDriver {
+					app.Spec.Driver.SparkPodSpec = podSpec
+				} else {
+					app.Spec.Executor.SparkPodSpec = podSpec
+					containerName = common.SparkExecutorContainerName
+				}
+				pod := &corev1.Pod{
+					ObjectMeta: metav1.ObjectMeta{
+						Name: "spark-pod",
+						Labels: map[string]string{
+							common.LabelSparkRole:               role,
+							common.LabelLaunchedBySparkOperator: "true",
+						},
+					},
+					Spec: corev1.PodSpec{
+						Containers: []corev1.Container{{Name: containerName, Image: "spark:latest"}},
+						Volumes:    tt.existingVolumes,
+					},
+				}
+
+				modifiedPod, err := getModifiedPod(pod, app)
+
+				assert.NoError(t, err)
+				assert.Equal(t, tt.wantVolumes, modifiedPod.Spec.Volumes)
+				assert.Equal(t, tt.sparkMounts, modifiedPod.Spec.Containers[0].VolumeMounts)
+			})
+		}
+	}
+}
+
 func TestPatchSparkPod_Affinity(t *testing.T) {
 	app := &v1beta2.SparkApplication{
 		ObjectMeta: metav1.ObjectMeta{

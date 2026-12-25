@@ -178,10 +178,13 @@ func addVolumes(pod *corev1.Pod, app *v1beta2.SparkApplication) error {
 	}
 
 	var volumeMounts []corev1.VolumeMount
+	var extraContainers []corev1.Container
 	if util.IsDriverPod(pod) {
 		volumeMounts = app.Spec.Driver.VolumeMounts
+		extraContainers = slices.Concat(app.Spec.Driver.InitContainers, app.Spec.Driver.Sidecars)
 	} else if util.IsExecutorPod(pod) {
 		volumeMounts = app.Spec.Executor.VolumeMounts
+		extraContainers = slices.Concat(app.Spec.Executor.InitContainers, app.Spec.Executor.Sidecars)
 	}
 
 	addedVolumeMap := make(map[string]corev1.Volume)
@@ -197,6 +200,15 @@ func addVolumes(pod *corev1.Pod, app *v1beta2.SparkApplication) error {
 				addedVolumeMap[m.Name] = v
 			}
 			_ = addVolumeMount(pod, m)
+		}
+	}
+
+	// The API server rejects a pod if an init container or sidecar mounts a volume the pod does not have.
+	for _, container := range extraContainers {
+		for _, m := range container.VolumeMounts {
+			if v, ok := volumeMap[m.Name]; ok && !hasVolume(pod, m.Name) {
+				_ = addVolume(pod, v)
+			}
 		}
 	}
 	return nil
@@ -760,6 +772,12 @@ func findContainer(pod *corev1.Pod) int {
 	}
 	// if no containers match the candidateContainerNames, assume the first container is the spark container.
 	return 0
+}
+
+func hasVolume(pod *corev1.Pod, name string) bool {
+	return slices.ContainsFunc(pod.Spec.Volumes, func(v corev1.Volume) bool {
+		return v.Name == name
+	})
 }
 
 func hasContainer(pod *corev1.Pod, container *corev1.Container) bool {
