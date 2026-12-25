@@ -125,6 +125,8 @@ func mutateSparkPod(pod *corev1.Pod, app *v1beta2.SparkApplication) error {
 		addHadoopConfigMap,
 		addSparkConfigMap,
 		addGeneralConfigMaps,
+		// Must run before addVolumes, which skips volumes the pod already has.
+		addPrometheusConfig,
 		addVolumes,
 		addContainerPorts,
 		addHostNetwork,
@@ -139,7 +141,6 @@ func mutateSparkPod(pod *corev1.Pod, app *v1beta2.SparkApplication) error {
 		addTolerations,
 		addMemoryLimit,
 		addGPU,
-		addPrometheusConfig,
 		addContainerSecurityContext,
 		addPodSecurityContext,
 		addTerminationGracePeriodSeconds,
@@ -187,7 +188,6 @@ func addVolumes(pod *corev1.Pod, app *v1beta2.SparkApplication) error {
 		extraContainers = slices.Concat(app.Spec.Executor.InitContainers, app.Spec.Executor.Sidecars)
 	}
 
-	addedVolumeMap := make(map[string]corev1.Volume)
 	for _, m := range volumeMounts {
 		// Skip adding localDirVolumes
 		if strings.HasPrefix(m.Name, common.SparkLocalDirVolumePrefix) {
@@ -195,9 +195,8 @@ func addVolumes(pod *corev1.Pod, app *v1beta2.SparkApplication) error {
 		}
 
 		if v, ok := volumeMap[m.Name]; ok {
-			if _, ok := addedVolumeMap[m.Name]; !ok {
+			if !hasVolume(pod, m.Name) {
 				_ = addVolume(pod, v)
-				addedVolumeMap[m.Name] = v
 			}
 			_ = addVolumeMount(pod, m)
 		}

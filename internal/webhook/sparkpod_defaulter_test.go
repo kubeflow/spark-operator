@@ -412,6 +412,63 @@ func TestPatchSparkPod_InitContainerAndSidecarVolumes(t *testing.T) {
 	}
 }
 
+func TestPatchSparkPod_VolumeNamedLikePrometheusVolume(t *testing.T) {
+	app := &v1beta2.SparkApplication{
+		ObjectMeta: metav1.ObjectMeta{Name: "spark-test", UID: "spark-test-1"},
+		Spec: v1beta2.SparkApplicationSpec{
+			Monitoring: &v1beta2.MonitoringSpec{
+				ExposeDriverMetrics:   true,
+				ExposeExecutorMetrics: true,
+				Prometheus:            &v1beta2.PrometheusSpec{JmxExporterJar: "/prometheus/exporter.jar"},
+			},
+		},
+	}
+	configMapName := util.GetPrometheusConfigMapName(app)
+	volumeName := getConfigMapVolumeName(configMapName)
+	app.Spec.Volumes = []corev1.Volume{{
+		Name:         volumeName,
+		VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}},
+	}}
+	mounts := []corev1.VolumeMount{{Name: volumeName, MountPath: "/data"}}
+	containers := []corev1.Container{{Name: "extra", Image: "busybox:1.36", VolumeMounts: mounts}}
+
+	podSpecs := map[string]v1beta2.SparkPodSpec{
+		"spark container": {VolumeMounts: mounts},
+		"init container":  {InitContainers: containers},
+		"sidecar":         {Sidecars: containers},
+	}
+	for _, role := range []string{common.SparkRoleDriver, common.SparkRoleExecutor} {
+		for name, podSpec := range podSpecs {
+			t.Run(role+"/"+name, func(t *testing.T) {
+				app := app.DeepCopy()
+				containerName := common.SparkDriverContainerName
+				if role == common.SparkRoleDriver {
+					app.Spec.Driver.SparkPodSpec = podSpec
+				} else {
+					app.Spec.Executor.SparkPodSpec = podSpec
+					containerName = common.SparkExecutorContainerName
+				}
+				pod := &corev1.Pod{
+					ObjectMeta: metav1.ObjectMeta{
+						Name:   "spark-pod",
+						Labels: map[string]string{common.LabelSparkRole: role},
+					},
+					Spec: corev1.PodSpec{
+						Containers: []corev1.Container{{Name: containerName, Image: "spark:latest"}},
+					},
+				}
+
+				modifiedPod, err := getModifiedPod(pod, app)
+
+				assert.NoError(t, err)
+				if assert.Len(t, modifiedPod.Spec.Volumes, 1) && assert.NotNil(t, modifiedPod.Spec.Volumes[0].ConfigMap) {
+					assert.Equal(t, configMapName, modifiedPod.Spec.Volumes[0].ConfigMap.Name)
+				}
+			})
+		}
+	}
+}
+
 func TestPatchSparkPod_Affinity(t *testing.T) {
 	app := &v1beta2.SparkApplication{
 		ObjectMeta: metav1.ObjectMeta{
