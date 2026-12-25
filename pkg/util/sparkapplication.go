@@ -514,27 +514,29 @@ func GetExecutorRequestResource(app *v1beta2.SparkApplication) corev1.ResourceLi
 // GetInitialExecutorNumber calculates the initial number of executor pods that will be requested by the driver on startup.
 func GetInitialExecutorNumber(app *v1beta2.SparkApplication) int32 {
 	// The reference for this implementation: https://github.com/apache/spark/blob/ba208b9ca99990fa329c36b28d0aa2a5f4d0a77e/core/src/main/scala/org/apache/spark/scheduler/cluster/SchedulerBackendUtils.scala#L31
-	var initialNumExecutors int32
-
-	dynamicAllocationEnabled := app.Spec.DynamicAllocation != nil && app.Spec.DynamicAllocation.Enabled
-	if dynamicAllocationEnabled {
-		if app.Spec.Executor.Instances != nil {
-			initialNumExecutors = max(initialNumExecutors, *app.Spec.Executor.Instances)
-		}
-		if app.Spec.DynamicAllocation.InitialExecutors != nil {
-			initialNumExecutors = max(initialNumExecutors, *app.Spec.DynamicAllocation.InitialExecutors)
-		}
-		if app.Spec.DynamicAllocation.MinExecutors != nil {
-			initialNumExecutors = max(initialNumExecutors, *app.Spec.DynamicAllocation.MinExecutors)
-		}
-	} else {
-		initialNumExecutors = 2
-		if app.Spec.Executor.Instances != nil {
-			initialNumExecutors = *app.Spec.Executor.Instances
-		}
+	if IsDynamicAllocationEnabled(app) {
+		dynamicAllocation := ptr.Deref(app.Spec.DynamicAllocation, v1beta2.DynamicAllocation{})
+		return max(0,
+			executorCount(app, app.Spec.Executor.Instances, common.SparkExecutorInstances),
+			executorCount(app, dynamicAllocation.InitialExecutors, common.SparkDynamicAllocationInitialExecutors),
+			executorCount(app, dynamicAllocation.MinExecutors, common.SparkDynamicAllocationMinExecutors),
+		)
 	}
 
-	return initialNumExecutors
+	return ptr.Deref(app.Spec.Executor.Instances, 2)
+}
+
+// executorCount returns the value of a field of the spec or, if the field is not set, of its key in sparkConf.
+// The field wins because spark-submit gets it after sparkConf. A value that is not valid counts as 0.
+func executorCount(app *v1beta2.SparkApplication, field *int32, sparkConfKey string) int32 {
+	if field != nil {
+		return *field
+	}
+	count, err := strconv.ParseInt(app.Spec.SparkConf[sparkConfKey], 10, 32)
+	if err != nil {
+		return 0
+	}
+	return int32(count)
 }
 
 // IsDynamicAllocationEnabled determines if Spark Dynamic Allocation is enabled in app.Spec.DynamicAllocation or in
