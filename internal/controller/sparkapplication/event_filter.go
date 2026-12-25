@@ -81,7 +81,7 @@ func (f *sparkPodEventFilter) Update(e event.UpdateEvent) bool {
 		return false
 	}
 
-	if newPod.Status.Phase == oldPod.Status.Phase {
+	if !sparkPodStateChanged(oldPod, newPod) {
 		return false
 	}
 
@@ -121,6 +121,16 @@ func (f *sparkPodEventFilter) filter(pod *corev1.Pod) bool {
 	}
 
 	return matched
+}
+
+// sparkPodStateChanged returns whether an update of a Spark pod can change the state of its application.
+// A sidecar that is still running keeps the driver pod in the Running phase after the driver container
+// has terminated, so the phase alone is not enough.
+func sparkPodStateChanged(oldPod, newPod *corev1.Pod) bool {
+	if newPod.Status.Phase != oldPod.Status.Phase {
+		return true
+	}
+	return util.IsDriverPod(newPod) && util.GetDriverState(newPod) != util.GetDriverState(oldPod)
 }
 
 type EventFilter struct {

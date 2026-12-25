@@ -79,11 +79,15 @@ func (h *SparkPodEventHandler) Update(ctx context.Context, event event.UpdateEve
 		return
 	}
 
-	if newPod.Status.Phase == oldPod.Status.Phase {
+	if !sparkPodStateChanged(oldPod, newPod) {
 		return
 	}
 
 	logger := log.FromContext(ctx)
+	if util.IsDriverPod(newPod) {
+		// The phase does not change when only the driver container has terminated.
+		logger = logger.WithValues("oldDriverState", util.GetDriverState(oldPod), "newDriverState", util.GetDriverState(newPod))
+	}
 	logger.Info("Spark pod updated", "name", newPod.Name, "namespace", newPod.Namespace, "oldPhase", oldPod.Status.Phase, "newPhase", newPod.Status.Phase)
 	h.enqueueSparkAppForUpdate(ctx, newPod, queue)
 
