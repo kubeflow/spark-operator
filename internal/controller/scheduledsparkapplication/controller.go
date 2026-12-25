@@ -317,7 +317,8 @@ func (r *Reconciler) shouldStartNextRun(scheduledApp *v1beta2.ScheduledSparkAppl
 	}
 
 	switch scheduledApp.Spec.ConcurrencyPolicy {
-	case v1beta2.ConcurrencyAllow:
+	// An unset policy defaults to Allow, as documented.
+	case v1beta2.ConcurrencyAllow, "":
 		return true, nil
 	case v1beta2.ConcurrencyForbid:
 		// Scheduled runs have an owner reference without the controller flag.
