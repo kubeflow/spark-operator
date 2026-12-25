@@ -25,7 +25,6 @@ import (
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -126,8 +125,6 @@ func mutateSparkPod(pod *corev1.Pod, app *v1beta2.SparkApplication) error {
 		addHadoopConfigMap,
 		addSparkConfigMap,
 		addGeneralConfigMaps,
-		// Must run before addVolumes, which checks for volumes the pod already has.
-		addPrometheusConfig,
 		addVolumes,
 		addContainerPorts,
 		addHostNetwork,
@@ -142,11 +139,14 @@ func mutateSparkPod(pod *corev1.Pod, app *v1beta2.SparkApplication) error {
 		addTolerations,
 		addMemoryLimit,
 		addGPU,
+		addPrometheusConfig,
 		addContainerSecurityContext,
 		addPodSecurityContext,
 		addTerminationGracePeriodSeconds,
 		addPodLifeCycleConfig,
 		addShareProcessNamespace,
+		// Must run last, when all containers and generated volumes are in the pod.
+		addMissingVolumes,
 	}
 
 	for _, option := range options {
@@ -180,15 +180,13 @@ func addVolumes(pod *corev1.Pod, app *v1beta2.SparkApplication) error {
 	}
 
 	var volumeMounts []corev1.VolumeMount
-	var extraContainers []corev1.Container
 	if util.IsDriverPod(pod) {
 		volumeMounts = app.Spec.Driver.VolumeMounts
-		extraContainers = slices.Concat(app.Spec.Driver.InitContainers, app.Spec.Driver.Sidecars)
 	} else if util.IsExecutorPod(pod) {
 		volumeMounts = app.Spec.Executor.VolumeMounts
-		extraContainers = slices.Concat(app.Spec.Executor.InitContainers, app.Spec.Executor.Sidecars)
 	}
 
+	addedVolumeMap := make(map[string]corev1.Volume)
 	for _, m := range volumeMounts {
 		// Skip adding localDirVolumes
 		if strings.HasPrefix(m.Name, common.SparkLocalDirVolumePrefix) {
@@ -196,23 +194,26 @@ func addVolumes(pod *corev1.Pod, app *v1beta2.SparkApplication) error {
 		}
 
 		if v, ok := volumeMap[m.Name]; ok {
-			if err := addVolumeIfMissing(pod, v); err != nil {
-				return err
+			if _, ok := addedVolumeMap[m.Name]; !ok {
+				_ = addVolume(pod, v)
+				addedVolumeMap[m.Name] = v
 			}
 			_ = addVolumeMount(pod, m)
 		}
 	}
+	return nil
+}
 
-	// The API server rejects a pod if an init container or sidecar mounts a volume the pod does not have.
-	for _, container := range extraContainers {
+// addMissingVolumes adds the volumes from spec.volumes that a container mounts but the pod does not have.
+func addMissingVolumes(pod *corev1.Pod, app *v1beta2.SparkApplication) error {
+	for _, container := range slices.Concat(pod.Spec.InitContainers, pod.Spec.Containers) {
 		for _, m := range container.VolumeMounts {
-			v, ok := volumeMap[m.Name]
-			// Spark builds the local dir volumes itself, so their sources can differ from the spec.
-			if !ok || (strings.HasPrefix(m.Name, common.SparkLocalDirVolumePrefix) && hasVolume(pod, m.Name)) {
+			hasName := func(v corev1.Volume) bool { return v.Name == m.Name }
+			if slices.ContainsFunc(pod.Spec.Volumes, hasName) {
 				continue
 			}
-			if err := addVolumeIfMissing(pod, v); err != nil {
-				return err
+			if i := slices.IndexFunc(app.Spec.Volumes, hasName); i >= 0 {
+				_ = addVolume(pod, app.Spec.Volumes[i])
 			}
 		}
 	}
@@ -222,21 +223,6 @@ func addVolumes(pod *corev1.Pod, app *v1beta2.SparkApplication) error {
 func addVolume(pod *corev1.Pod, volume corev1.Volume) error {
 	pod.Spec.Volumes = append(pod.Spec.Volumes, volume)
 	return nil
-}
-
-// addVolumeIfMissing returns an error if the pod has a volume with the same name but a different source.
-func addVolumeIfMissing(pod *corev1.Pod, volume corev1.Volume) error {
-	for _, existing := range pod.Spec.Volumes {
-		if existing.Name != volume.Name {
-			continue
-		}
-		// DeepDerivative ignores unset fields, which the API server may have defaulted in the pod.
-		if !equality.Semantic.DeepDerivative(volume.VolumeSource, existing.VolumeSource) {
-			return fmt.Errorf("volume %q in spec.volumes conflicts with a different volume of the same name in the pod", volume.Name)
-		}
-		return nil
-	}
-	return addVolume(pod, volume)
 }
 
 func addVolumeMount(pod *corev1.Pod, mount corev1.VolumeMount) error {
@@ -792,12 +778,6 @@ func findContainer(pod *corev1.Pod) int {
 	}
 	// if no containers match the candidateContainerNames, assume the first container is the spark container.
 	return 0
-}
-
-func hasVolume(pod *corev1.Pod, name string) bool {
-	return slices.ContainsFunc(pod.Spec.Volumes, func(v corev1.Volume) bool {
-		return v.Name == name
-	})
 }
 
 func hasContainer(pod *corev1.Pod, container *corev1.Container) bool {

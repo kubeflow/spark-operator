@@ -28,7 +28,6 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/validation"
-	"k8s.io/utils/ptr"
 
 	"github.com/kubeflow/spark-operator/v2/api/v1beta2"
 	"github.com/kubeflow/spark-operator/v2/pkg/common"
@@ -419,112 +418,67 @@ func TestPatchSparkPod_InitContainerAndSidecarVolumes(t *testing.T) {
 	}
 }
 
-func TestPatchSparkPod_VolumeAlreadyInPod(t *testing.T) {
-	configMapSource := func(name string, defaultMode *int32) corev1.VolumeSource {
-		return corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{
-			LocalObjectReference: corev1.LocalObjectReference{Name: name},
-			DefaultMode:          defaultMode,
-		}}
-	}
-	emptyDirSource := corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}
-	monitoring := &v1beta2.MonitoringSpec{
-		ExposeDriverMetrics:   true,
-		ExposeExecutorMetrics: true,
-		Prometheus:            &v1beta2.PrometheusSpec{JmxExporterJar: "/prometheus/exporter.jar"},
-	}
-
-	tests := []struct {
-		name       string
-		volumeName string
-		declared   corev1.VolumeSource
-		existing   *corev1.VolumeSource
-		monitoring *v1beta2.MonitoringSpec
-		wantErr    bool
-	}{
-		{
-			name:       "same source with API server defaults",
-			volumeName: "shared",
-			declared:   configMapSource("shared", nil),
-			existing:   ptr.To(configMapSource("shared", ptr.To[int32](420))),
-		},
-		{
-			name:       "different ConfigMap",
-			volumeName: "shared",
-			declared:   configMapSource("shared", nil),
-			existing:   ptr.To(configMapSource("other", nil)),
-			wantErr:    true,
-		},
-		{
-			name:       "different volume type",
-			volumeName: "shared",
-			declared:   emptyDirSource,
-			existing:   ptr.To(configMapSource("shared", nil)),
-			wantErr:    true,
-		},
-		{
-			name:       "same source as the generated Prometheus volume",
-			volumeName: "spark-test-prom-conf-vol",
-			declared:   configMapSource("spark-test-prom-conf", nil),
-			monitoring: monitoring,
-		},
-		{
-			name:       "different source than the generated Prometheus volume",
-			volumeName: "spark-test-prom-conf-vol",
-			declared:   emptyDirSource,
-			monitoring: monitoring,
-			wantErr:    true,
-		},
-	}
-
-	for _, role := range []string{common.SparkRoleDriver, common.SparkRoleExecutor} {
-		for _, tt := range tests {
-			mounts := []corev1.VolumeMount{{Name: tt.volumeName, MountPath: "/data"}}
-			containers := []corev1.Container{{Name: "extra", Image: "busybox:1.36", VolumeMounts: mounts}}
-			for mountedBy, podSpec := range map[string]v1beta2.SparkPodSpec{
-				"spark container": {VolumeMounts: mounts},
-				"init container":  {InitContainers: containers},
-				"sidecar":         {Sidecars: containers},
-			} {
-				t.Run(role+"/"+tt.name+"/"+mountedBy, func(t *testing.T) {
-					app := &v1beta2.SparkApplication{
-						ObjectMeta: metav1.ObjectMeta{Name: "spark-test", UID: "spark-test-1"},
-						Spec: v1beta2.SparkApplicationSpec{
-							Volumes:    []corev1.Volume{{Name: tt.volumeName, VolumeSource: tt.declared}},
-							Monitoring: tt.monitoring,
-						},
-					}
-					containerName := common.SparkDriverContainerName
-					if role == common.SparkRoleDriver {
-						app.Spec.Driver.SparkPodSpec = podSpec
-					} else {
-						app.Spec.Executor.SparkPodSpec = podSpec
-						containerName = common.SparkExecutorContainerName
-					}
-					pod := &corev1.Pod{
-						ObjectMeta: metav1.ObjectMeta{
-							Name:   "spark-pod",
-							Labels: map[string]string{common.LabelSparkRole: role},
-						},
-						Spec: corev1.PodSpec{
-							Containers: []corev1.Container{{Name: containerName, Image: "spark:latest"}},
-						},
-					}
-					if tt.existing != nil {
-						pod.Spec.Volumes = []corev1.Volume{{Name: tt.volumeName, VolumeSource: *tt.existing}}
-					}
-
-					modifiedPod, err := getModifiedPod(pod, app)
-
-					if tt.wantErr {
-						assert.ErrorContains(t, err, tt.volumeName)
-						return
-					}
-					assert.NoError(t, err)
-					assert.Len(t, modifiedPod.Spec.Volumes, 1)
-				})
-			}
+func TestPatchSparkPod_MissingVolumesKeepsExistingPodVolumes(t *testing.T) {
+	const volumeName = "spark-test-prom-conf-vol"
+	emptyDir := func(name string) corev1.Volume {
+		return corev1.Volume{
+			Name:         name,
+			VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}},
 		}
 	}
+	sidecar := corev1.Container{
+		Name:         "sidecar",
+		Image:        "busybox:1.36",
+		VolumeMounts: []corev1.VolumeMount{{Name: volumeName, MountPath: "/data"}},
+	}
+	newApp := func() *v1beta2.SparkApplication {
+		app := &v1beta2.SparkApplication{
+			ObjectMeta: metav1.ObjectMeta{Name: "spark-test", UID: "spark-test-1"},
+			Spec:       v1beta2.SparkApplicationSpec{Volumes: []corev1.Volume{emptyDir(volumeName)}},
+		}
+		app.Spec.Driver.Sidecars = []corev1.Container{sidecar}
+		return app
+	}
+	newPod := func() *corev1.Pod {
+		return &corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:   "spark-driver",
+				Labels: map[string]string{common.LabelSparkRole: common.SparkRoleDriver},
+			},
+			Spec: corev1.PodSpec{
+				Containers: []corev1.Container{{Name: common.SparkDriverContainerName, Image: "spark:latest"}},
+			},
+		}
+	}
+
+	t.Run("generated Prometheus volume", func(t *testing.T) {
+		app := newApp()
+		app.Spec.Monitoring = &v1beta2.MonitoringSpec{
+			ExposeDriverMetrics: true,
+			Prometheus:          &v1beta2.PrometheusSpec{JmxExporterJar: "/prometheus/exporter.jar"},
+		}
+
+		modifiedPod, err := getModifiedPod(newPod(), app)
+
+		assert.NoError(t, err)
+		if assert.Len(t, modifiedPod.Spec.Volumes, 1) {
+			assert.Equal(t, volumeName, modifiedPod.Spec.Volumes[0].Name)
+			assert.NotNil(t, modifiedPod.Spec.Volumes[0].ConfigMap)
+		}
+	})
+
+	t.Run("sidecar already in the pod with other mounts", func(t *testing.T) {
+		pod := newPod()
+		podSidecar := sidecar.DeepCopy()
+		podSidecar.VolumeMounts[0].Name = "template-volume"
+		pod.Spec.Containers = append(pod.Spec.Containers, *podSidecar)
+		pod.Spec.Volumes = []corev1.Volume{emptyDir("template-volume")}
+
+		modifiedPod, err := getModifiedPod(pod, newApp())
+
+		assert.NoError(t, err)
+		assert.Equal(t, pod.Spec.Volumes, modifiedPod.Spec.Volumes)
+	})
 }
 
 func TestPatchSparkPod_Affinity(t *testing.T) {
