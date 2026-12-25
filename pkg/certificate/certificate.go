@@ -335,7 +335,7 @@ func (cp *Provider) parseCertManagerSecret(secret *corev1.Secret) error {
 
 	caCert, err := x509.ParseCertificate(caCertPem.Bytes)
 	if err != nil {
-		return fmt.Errorf("failed to parse CA private key: %v", err)
+		return fmt.Errorf("failed to parse CA certificate: %v", err)
 	}
 
 	serverCert, err := x509.ParseCertificate(serverCertPem.Bytes)
