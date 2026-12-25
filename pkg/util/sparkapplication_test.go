@@ -636,6 +636,7 @@ var _ = Describe("TimeUntilNextRetryDue", func() {
 			Status: v1beta2.SparkApplicationStatus{
 				AppState:                  v1beta2.ApplicationState{State: state},
 				SubmissionAttempts:        attempts,
+				ExecutionAttempts:         attempts,
 				LastSubmissionAttemptTime: metav1.NewTime(lastAttempt),
 			},
 		}
@@ -680,6 +681,26 @@ var _ = Describe("TimeUntilNextRetryDue", func() {
 			got, err := util.TimeUntilNextRetryDue(app)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(got).To(BeNumerically("~", 2*time.Second, time.Second))
+		})
+
+		It("Should back off by execution attempts for a failing application", func() {
+			app := newApp(v1beta2.ApplicationStateFailing, 1, time.Now())
+			app.Status.ExecutionAttempts = 3
+			app.Spec.RestartPolicy.OnFailureRetryInterval = ptr.To[int64](10)
+
+			got, err := util.TimeUntilNextRetryDue(app)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(got).To(BeNumerically("~", 30*time.Second, time.Second))
+		})
+
+		It("Should back off by submission attempts for a failed submission", func() {
+			app := newApp(v1beta2.ApplicationStateFailedSubmission, 1, time.Now())
+			app.Status.ExecutionAttempts = 3
+			app.Spec.RestartPolicy.OnSubmissionFailureRetryInterval = ptr.To[int64](10)
+
+			got, err := util.TimeUntilNextRetryDue(app)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(got).To(BeNumerically("~", 10*time.Second, time.Second))
 		})
 
 		It("Should return a non-positive duration once the retry is due", func() {
