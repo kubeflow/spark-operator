@@ -55,10 +55,13 @@ func (v *ScheduledSparkApplicationValidator) ValidateCreate(ctx context.Context,
 	if err := v.validateName(app.Name); err != nil {
 		return nil, err
 	}
+	if err := validateDeployMode(&app.Spec.Template, field.NewPath("spec", "template")); err != nil {
+		return nil, err
+	}
 	if err := v.validate(app); err != nil {
 		return nil, err
 	}
-	return deprecationWarnings(&app.Spec.Template, field.NewPath("spec", "template")), nil
+	return nil, nil
 }
 
 // ValidateUpdate implements admission.Validator.
@@ -79,10 +82,14 @@ func (v *ScheduledSparkApplicationValidator) ValidateUpdate(ctx context.Context,
 		return nil, nil
 	}
 
+	if err := validateDeployMode(&newApp.Spec.Template, field.NewPath("spec", "template")); err != nil {
+		return nil, err
+	}
+
 	if err := v.validate(newApp); err != nil {
 		return nil, err
 	}
-	return deprecationWarnings(&newApp.Spec.Template, field.NewPath("spec", "template")), nil
+	return nil, nil
 }
 
 // ValidateDelete implements admission.Validator.
@@ -100,7 +107,10 @@ func (v *ScheduledSparkApplicationValidator) validate(app *v1beta2.ScheduledSpar
 	if err := validateSparkConf(app.Spec.Template.SparkConf, app.Namespace); err != nil {
 		return err
 	}
-	return validateConfigMaps(&app.Spec.Template, field.NewPath("spec", "template"))
+	if err := validateConfigMaps(&app.Spec.Template, field.NewPath("spec", "template")); err != nil {
+		return err
+	}
+	return validateGPU(&app.Spec.Template, field.NewPath("spec", "template"))
 }
 
 // validateName ensures the ScheduledSparkApplication metadata.name, when combined with suffixes,

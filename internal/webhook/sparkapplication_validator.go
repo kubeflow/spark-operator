@@ -67,6 +67,9 @@ func (v *SparkApplicationValidator) ValidateCreate(ctx context.Context, app *v1b
 	if err := v.validateName(app.Name); err != nil {
 		return nil, err
 	}
+	if err := validateDeployMode(&app.Spec, field.NewPath("spec")); err != nil {
+		return nil, err
+	}
 	if err := v.validateSpec(ctx, app); err != nil {
 		return nil, err
 	}
@@ -77,7 +80,7 @@ func (v *SparkApplicationValidator) ValidateCreate(ctx context.Context, app *v1b
 		}
 	}
 
-	return deprecationWarnings(&app.Spec, field.NewPath("spec")), nil
+	return nil, nil
 }
 
 // ValidateUpdate implements admission.Validator.
@@ -99,6 +102,10 @@ func (v *SparkApplicationValidator) ValidateUpdate(ctx context.Context, oldApp *
 		return nil, nil
 	}
 
+	if err := validateDeployMode(&newApp.Spec, field.NewPath("spec")); err != nil {
+		return nil, err
+	}
+
 	if err := v.validateSpec(ctx, newApp); err != nil {
 		return nil, err
 	}
@@ -110,7 +117,7 @@ func (v *SparkApplicationValidator) ValidateUpdate(ctx context.Context, oldApp *
 		}
 	}
 
-	return deprecationWarnings(&newApp.Spec, field.NewPath("spec")), nil
+	return nil, nil
 }
 
 // ValidateDelete implements admission.Validator.
@@ -161,17 +168,43 @@ func (v *SparkApplicationValidator) validateSpec(ctx context.Context, app *v1bet
 		return err
 	}
 
+	if err := validateGPU(&app.Spec, field.NewPath("spec")); err != nil {
+		return err
+	}
+
 	return nil
 }
 
-// deprecationWarnings returns admission warnings so users see client mode is deprecated at apply time, see https://github.com/kubeflow/spark-operator/issues/3253.
-func deprecationWarnings(spec *v1beta2.SparkApplicationSpec, path *field.Path) admission.Warnings {
-	if spec.Mode != v1beta2.DeployModeClient {
+// validateGPU rejects a driver or executor GPU spec with an empty name or a non-positive quantity.
+// The mutating webhook skips such a spec without an error, so the pod would silently run without a GPU.
+func validateGPU(spec *v1beta2.SparkApplicationSpec, path *field.Path) error {
+	roles := []struct {
+		field string
+		gpu   *v1beta2.GPUSpec
+	}{
+		{field: "driver", gpu: spec.Driver.GPU},
+		{field: "executor", gpu: spec.Executor.GPU},
+	}
+	for _, role := range roles {
+		if role.gpu == nil {
+			continue
+		}
+		if role.gpu.Name == "" {
+			return fmt.Errorf("%s must not be empty", path.Child(role.field, "gpu", "name"))
+		}
+		if role.gpu.Quantity <= 0 {
+			return fmt.Errorf("%s must be positive, got %d", path.Child(role.field, "gpu", "quantity"), role.gpu.Quantity)
+		}
+	}
+	return nil
+}
+
+// validateDeployMode rejects client modes, which are no longer supported, see https://github.com/kubeflow/spark-operator/issues/3253.
+func validateDeployMode(spec *v1beta2.SparkApplicationSpec, path *field.Path) error {
+	if spec.Mode != v1beta2.DeployModeClient && spec.Mode != v1beta2.DeployModeInClusterClient {
 		return nil
 	}
-	return admission.Warnings{
-		fmt.Sprintf("%s: client mode is deprecated and will be removed in the next API version; use cluster mode or SparkConnect instead", path.Child("mode")),
-	}
+	return field.Forbidden(path.Child("mode"), fmt.Sprintf("%q mode is no longer supported; use cluster mode or SparkConnect instead", spec.Mode))
 }
 
 // validateName ensures the SparkApplication metadata.name is a valid DNS-1035 label

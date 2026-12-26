@@ -248,13 +248,16 @@ If enabled, the operator generates the following metrics:
 | ------------- | ------------- |
 | `spark_application_count`  | Total number of SparkApplication handled by the Operator.|
 | `spark_application_submit_count`  | Total number of SparkApplication spark-submitted by the Operator.|
+| `spark_application_failed_submission_count` | Total number of SparkApplication which failed to be spark-submitted. |
 | `spark_application_success_count` | Total number of SparkApplication which completed successfully.|
 | `spark_application_failure_count` | Total number of SparkApplication which failed to complete. |
 | `spark_application_running_count` | Total number of SparkApplication which are currently running.|
 | `spark_application_success_execution_time_seconds` | Execution time for applications which succeeded.|
 | `spark_application_failure_execution_time_seconds` | Execution time for applications which failed. |
+| `spark_application_submit_latency_seconds` | Submit latency of SparkApplication, from creation to submitted state, as type of [Prometheus Summary](https://prometheus.io/docs/concepts/metric_types/#summary). |
+| `spark_application_submit_latency_seconds_histogram` | Submit latency of SparkApplication, from creation to submitted state, as type of [Prometheus Histogram](https://prometheus.io/docs/concepts/metric_types/#histogram). |
 | `spark_application_start_latency_seconds` | Start latency of SparkApplication as type of [Prometheus Summary](https://prometheus.io/docs/concepts/metric_types/#summary). |
-| `spark_application_start_latency_seconds` | Start latency of SparkApplication as type of [Prometheus Histogram](https://prometheus.io/docs/concepts/metric_types/#histogram). |
+| `spark_application_start_latency_seconds_histogram` | Start latency of SparkApplication as type of [Prometheus Histogram](https://prometheus.io/docs/concepts/metric_types/#histogram). |
 | `spark_executor_success_count` | Total number of Spark Executors which completed successfully. |
 | `spark_executor_failure_count` | Total number of Spark Executors which failed. |
 | `spark_executor_running_count` | Total number of Spark Executors which are currently running. |
@@ -303,6 +306,43 @@ spec:
   sparkUIOptions:
     ingressAnnotations:
         kubernetes.io/ingress.class: nginx
+```
+
+### Default TLS and annotations
+
+TLS encrypts connections to the Spark UI but does not authenticate users or restrict access. Spark UI authentication is not enabled by default. We strongly recommend using a private Ingress that is accessible only from trusted networks, with authentication and access controls configured as described in the [Spark security documentation](https://spark.apache.org/docs/latest/security.html#web-ui).
+
+To configure Transport Layer Security (TLS) and annotations for Spark UI Ingresses, set `controller.uiIngress.tls` and `controller.uiIngress.annotations` in your Helm values file. For example:
+
+```yaml
+controller:
+  uiService:
+    enable: true
+  uiIngress:
+    enable: true
+    urlFormat: "{{$appName}}.spark.example.com"
+    ingressClassName: nginx
+    tls:
+      - hosts:
+          - "*.spark.example.com"
+        secretName: spark-ui-tls
+    annotations:
+      nginx.ingress.kubernetes.io/ssl-redirect: "true"
+```
+
+Replace the domain, IngressClass name, and secret name to match your cluster, and pass the values file to `helm install` or `helm upgrade` with `-f`. Create the TLS Secret in each namespace where you run `SparkApplication`s: the operator creates each Ingress in its application's namespace. The certificate must cover the generated hostnames; this example uses a wildcard certificate for `*.spark.example.com`.
+
+The chart passes these defaults to the controller through the `--ingress-tls` and `--ingress-annotations` flags. For an individual application, a nonempty `spec.sparkUIOptions.ingressTLS` list replaces the default TLS list, and a nonempty `spec.sparkUIOptions.ingressAnnotations` map replaces the default annotations. The two fields resolve independently. Omitting a field or setting it to an empty list or map keeps the corresponding defaults.
+
+For example, a `SparkApplication` named `spark-pi` can use its own TLS Secret while inheriting the default annotations:
+
+```yaml
+spec:
+  sparkUIOptions:
+    ingressTLS:
+      - hosts:
+          - spark-pi.spark.example.com
+        secretName: spark-pi-tls
 ```
 
 ## About the Mutating Admission Webhook

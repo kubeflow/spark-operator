@@ -39,6 +39,8 @@ tests:
       apiVersion: rbac.authorization.k8s.io/v1
       kind: ClusterRoleBinding
       name: spark-operator-hook
+  - notExists:
+      path: metadata.namespace
 
 - it: Should bind hook ClusterRole to hook ServiceAccount
   set:
@@ -57,3 +59,13 @@ tests:
         kind: ServiceAccount
         name: spark-operator-hook
         namespace: spark-operator
+
+- it: Should use `namespaceOverride` for the hook ClusterRoleBinding if set
+  set:
+    namespaceOverride: spark-operator-system
+    hook:
+      upgradeCrd: true
+  asserts:
+  - equal:
+      path: subjects[0].namespace
+      value: spark-operator-system

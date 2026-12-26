@@ -194,33 +194,86 @@ func TestScheduledSparkApplicationValidatorValidateCreate_ConfigMapNames(t *test
 	}
 }
 
-func TestScheduledSparkApplicationValidatorValidateCreate_ClientModeWarning(t *testing.T) {
+func TestScheduledSparkApplicationValidatorValidateCreate_ClientModeRejected(t *testing.T) {
 	validator := NewScheduledSparkApplicationValidator()
 
 	app := newScheduledSparkApplication()
 	app.Spec.Template.Mode = v1beta2.DeployModeClient
 
-	warnings, err := validator.ValidateCreate(context.Background(), app)
-	if err != nil {
-		t.Fatalf("expected success, got %v", err)
-	}
-	if len(warnings) != 1 || !strings.Contains(warnings[0], "spec.template.mode: client mode is deprecated") {
-		t.Fatalf("expected client mode deprecation warning, got %v", warnings)
+	if _, err := validator.ValidateCreate(context.Background(), app); err == nil || !strings.Contains(err.Error(), "spec.template.mode") || !strings.Contains(err.Error(), "no longer supported") {
+		t.Fatalf("expected spec.template.mode to be rejected as no longer supported, got %v", err)
 	}
 }
 
-func TestScheduledSparkApplicationValidatorValidateUpdate_ClientModeWarning(t *testing.T) {
+func TestScheduledSparkApplicationValidatorValidateCreate_GPU(t *testing.T) {
+	tests := []struct {
+		name      string
+		mutate    func(app *v1beta2.ScheduledSparkApplication)
+		wantError string
+	}{
+		{
+			name:   "no GPU",
+			mutate: func(*v1beta2.ScheduledSparkApplication) {},
+		},
+		{
+			name: "valid driver and executor GPU",
+			mutate: func(app *v1beta2.ScheduledSparkApplication) {
+				app.Spec.Template.Driver.GPU = &v1beta2.GPUSpec{Name: "nvidia.com/gpu", Quantity: 1}
+				app.Spec.Template.Executor.GPU = &v1beta2.GPUSpec{Name: "nvidia.com/gpu", Quantity: 2}
+			},
+		},
+		{
+			name: "driver GPU with empty name",
+			mutate: func(app *v1beta2.ScheduledSparkApplication) {
+				app.Spec.Template.Driver.GPU = &v1beta2.GPUSpec{Quantity: 1}
+			},
+			wantError: "spec.template.driver.gpu.name must not be empty",
+		},
+		{
+			name: "executor GPU with zero quantity",
+			mutate: func(app *v1beta2.ScheduledSparkApplication) {
+				app.Spec.Template.Executor.GPU = &v1beta2.GPUSpec{Name: "nvidia.com/gpu", Quantity: 0}
+			},
+			wantError: "spec.template.executor.gpu.quantity must be positive, got 0",
+		},
+		{
+			name: "executor GPU with negative quantity",
+			mutate: func(app *v1beta2.ScheduledSparkApplication) {
+				app.Spec.Template.Executor.GPU = &v1beta2.GPUSpec{Name: "nvidia.com/gpu", Quantity: -1}
+			},
+			wantError: "spec.template.executor.gpu.quantity must be positive, got -1",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			validator := NewScheduledSparkApplicationValidator()
+			app := newScheduledSparkApplication()
+			tt.mutate(app)
+
+			_, err := validator.ValidateCreate(context.Background(), app)
+			if tt.wantError == "" {
+				if err != nil {
+					t.Fatalf("expected success, got %v", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tt.wantError) {
+				t.Fatalf("expected error containing %q, got %v", tt.wantError, err)
+			}
+		})
+	}
+}
+
+func TestScheduledSparkApplicationValidatorValidateUpdate_GPU(t *testing.T) {
 	validator := NewScheduledSparkApplicationValidator()
 
 	oldApp := newScheduledSparkApplication()
 	newApp := newScheduledSparkApplication()
-	newApp.Spec.Template.Mode = v1beta2.DeployModeClient
+	newApp.Spec.Template.Driver.GPU = &v1beta2.GPUSpec{Name: "nvidia.com/gpu", Quantity: 0}
 
-	warnings, err := validator.ValidateUpdate(context.Background(), oldApp, newApp)
-	if err != nil {
-		t.Fatalf("expected success, got %v", err)
-	}
-	if len(warnings) != 1 || !strings.Contains(warnings[0], "spec.template.mode: client mode is deprecated") {
-		t.Fatalf("expected client mode deprecation warning, got %v", warnings)
+	_, err := validator.ValidateUpdate(context.Background(), oldApp, newApp)
+	if err == nil || !strings.Contains(err.Error(), "spec.template.driver.gpu.quantity must be positive, got 0") {
+		t.Fatalf("expected invalid GPU quantity error on update, got %v", err)
 	}
 }

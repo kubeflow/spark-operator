@@ -121,6 +121,38 @@ func TestSparkApplicationValidatorValidateCreate_ResourceQuotaSatisfied(t *testi
 	}
 }
 
+func TestSparkApplicationValidatorValidateCreate_ResourceQuotaMemoryWithoutUnit(t *testing.T) {
+	validator := newTestValidator(t, true)
+
+	app := newSparkApplication()
+	app.Spec.Driver.MemoryOverhead = ptr.To("384")
+	app.Spec.Executor.Memory = ptr.To("2048")
+
+	if _, err := validator.ValidateCreate(context.Background(), app); err != nil {
+		t.Fatalf("expected memory values without a unit to be accepted, got %v", err)
+	}
+
+	// A value without a unit is MiB, so it must be counted the same as the explicit "m" form.
+	withUnits := newSparkApplication()
+	withUnits.Spec.Driver.MemoryOverhead = ptr.To("384m")
+	withUnits.Spec.Executor.Memory = ptr.To("2048m")
+
+	got, err := getResourceList(app)
+	if err != nil {
+		t.Fatalf("failed to calculate resource list: %v", err)
+	}
+	want, err := getResourceList(withUnits)
+	if err != nil {
+		t.Fatalf("failed to calculate resource list: %v", err)
+	}
+	for _, name := range []corev1.ResourceName{corev1.ResourceMemory, corev1.ResourceRequestsMemory} {
+		g, w := got[name], want[name]
+		if g.Cmp(w) != 0 {
+			t.Errorf("%s: expected %s, got %s", name, w.String(), g.String())
+		}
+	}
+}
+
 func TestSparkApplicationValidatorValidateUpdate_SameSpecSkipsValidation(t *testing.T) {
 	validator := newTestValidator(t, true)
 
@@ -656,21 +688,6 @@ func configMapRefs(names ...string) []v1beta2.NamePath {
 	return refs
 }
 
-func TestSparkApplicationValidatorValidateCreate_ClientModeWarning(t *testing.T) {
-	validator := newTestValidator(t, false)
-
-	app := newSparkApplication()
-	app.Spec.Mode = v1beta2.DeployModeClient
-
-	warnings, err := validator.ValidateCreate(context.Background(), app)
-	if err != nil {
-		t.Fatalf("expected success, got %v", err)
-	}
-	if len(warnings) != 1 || !strings.Contains(warnings[0], "spec.mode: client mode is deprecated") {
-		t.Fatalf("expected client mode deprecation warning, got %v", warnings)
-	}
-}
-
 func TestSparkApplicationValidatorValidateCreate_ClusterModeNoWarning(t *testing.T) {
 	validator := newTestValidator(t, false)
 
@@ -683,18 +700,87 @@ func TestSparkApplicationValidatorValidateCreate_ClusterModeNoWarning(t *testing
 	}
 }
 
-func TestSparkApplicationValidatorValidateUpdate_ClientModeWarning(t *testing.T) {
+func TestSparkApplicationValidatorValidateCreate_ClientModeRejected(t *testing.T) {
+	validator := newTestValidator(t, false)
+
+	for _, mode := range []v1beta2.DeployMode{v1beta2.DeployModeClient, v1beta2.DeployModeInClusterClient} {
+		app := newSparkApplication()
+		app.Spec.Mode = mode
+
+		if _, err := validator.ValidateCreate(context.Background(), app); err == nil || !strings.Contains(err.Error(), "no longer supported") {
+			t.Fatalf("mode %q: expected client mode to be rejected, got %v", mode, err)
+		}
+	}
+}
+
+func TestSparkApplicationValidatorValidateUpdate_ClientModeRejected(t *testing.T) {
 	validator := newTestValidator(t, false)
 
 	oldApp := newSparkApplication()
 	newApp := newSparkApplication()
 	newApp.Spec.Mode = v1beta2.DeployModeClient
 
-	warnings, err := validator.ValidateUpdate(context.Background(), oldApp, newApp)
-	if err != nil {
-		t.Fatalf("expected success, got %v", err)
+	if _, err := validator.ValidateUpdate(context.Background(), oldApp, newApp); err == nil || !strings.Contains(err.Error(), "no longer supported") {
+		t.Fatalf("expected client mode to be rejected, got %v", err)
 	}
-	if len(warnings) != 1 || !strings.Contains(warnings[0], "spec.mode: client mode is deprecated") {
-		t.Fatalf("expected client mode deprecation warning, got %v", warnings)
+}
+
+func TestSparkApplicationValidatorValidateCreate_GPU(t *testing.T) {
+	tests := []struct {
+		name      string
+		mutate    func(app *v1beta2.SparkApplication)
+		wantError string
+	}{
+		{
+			name:   "no GPU",
+			mutate: func(*v1beta2.SparkApplication) {},
+		},
+		{
+			name: "valid driver and executor GPU",
+			mutate: func(app *v1beta2.SparkApplication) {
+				app.Spec.Driver.GPU = &v1beta2.GPUSpec{Name: "nvidia.com/gpu", Quantity: 1}
+				app.Spec.Executor.GPU = &v1beta2.GPUSpec{Name: "nvidia.com/gpu", Quantity: 2}
+			},
+		},
+		{
+			name: "driver GPU with empty name",
+			mutate: func(app *v1beta2.SparkApplication) {
+				app.Spec.Driver.GPU = &v1beta2.GPUSpec{Quantity: 1}
+			},
+			wantError: "spec.driver.gpu.name must not be empty",
+		},
+		{
+			name: "executor GPU with zero quantity",
+			mutate: func(app *v1beta2.SparkApplication) {
+				app.Spec.Executor.GPU = &v1beta2.GPUSpec{Name: "nvidia.com/gpu", Quantity: 0}
+			},
+			wantError: "spec.executor.gpu.quantity must be positive, got 0",
+		},
+		{
+			name: "executor GPU with negative quantity",
+			mutate: func(app *v1beta2.SparkApplication) {
+				app.Spec.Executor.GPU = &v1beta2.GPUSpec{Name: "nvidia.com/gpu", Quantity: -1}
+			},
+			wantError: "spec.executor.gpu.quantity must be positive, got -1",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			validator := newTestValidator(t, false)
+			app := newSparkApplication()
+			tt.mutate(app)
+
+			_, err := validator.ValidateCreate(context.Background(), app)
+			if tt.wantError == "" {
+				if err != nil {
+					t.Fatalf("expected success, got %v", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tt.wantError) {
+				t.Fatalf("expected error containing %q, got %v", tt.wantError, err)
+			}
+		})
 	}
 }

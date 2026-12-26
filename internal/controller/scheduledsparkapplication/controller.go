@@ -20,6 +20,7 @@ import (
 	"context"
 	"fmt"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -27,6 +28,7 @@ import (
 	_ "time/tzdata"
 
 	"github.com/robfig/cron/v3"
+	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
@@ -124,7 +126,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		if errors.IsNotFound(err) {
 			return ctrl.Result{}, nil
 		}
-		return ctrl.Result{Requeue: true}, err
+		return ctrl.Result{}, err
 	}
 	scheduledApp := oldScheduledApp.DeepCopy()
 	logger.Info("Reconciling ScheduledSparkApplication", "name", scheduledApp.Name, "namespace", scheduledApp.Namespace, "state", scheduledApp.Status.ScheduleState)
@@ -143,8 +145,8 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 			logger.Error(err, "Failed to load timezone location", "name", scheduledApp.Name, "namespace", scheduledApp.Namespace, "timezone", timezone)
 			scheduledApp.Status.ScheduleState = v1beta2.ScheduleStateFailedValidation
 			scheduledApp.Status.Reason = fmt.Sprintf("Invalid timezone: %v", err)
-			if updateErr := r.updateScheduledSparkApplicationStatus(ctx, scheduledApp); updateErr != nil {
-				return ctrl.Result{Requeue: true}, updateErr
+			if updateErr := r.updateScheduledSparkApplicationStatus(ctx, oldScheduledApp, scheduledApp); updateErr != nil {
+				return ctrl.Result{}, updateErr
 			}
 			return ctrl.Result{}, nil
 		}
@@ -161,8 +163,20 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		logger.Error(parseErr, "Failed to parse schedule of ScheduledSparkApplication", "name", scheduledApp.Name, "namespace", scheduledApp.Namespace, "schedule", scheduledApp.Spec.Schedule)
 		scheduledApp.Status.ScheduleState = v1beta2.ScheduleStateFailedValidation
 		scheduledApp.Status.Reason = parseErr.Error()
-		if updateErr := r.updateScheduledSparkApplicationStatus(ctx, scheduledApp); updateErr != nil {
-			return ctrl.Result{Requeue: true}, updateErr
+		if updateErr := r.updateScheduledSparkApplicationStatus(ctx, oldScheduledApp, scheduledApp); updateErr != nil {
+			return ctrl.Result{}, updateErr
+		}
+		return ctrl.Result{}, nil
+	}
+
+	// A ScheduledSparkApplication stored before client mode was removed can still have it in its template.
+	// Creating a run from it would be rejected by the API server on every attempt, so stop here instead.
+	if mode := scheduledApp.Spec.Template.Mode; mode == v1beta2.DeployModeClient || mode == v1beta2.DeployModeInClusterClient {
+		logger.Info("ScheduledSparkApplication uses a deploy mode that is no longer supported", "name", scheduledApp.Name, "namespace", scheduledApp.Namespace, "mode", mode)
+		scheduledApp.Status.ScheduleState = v1beta2.ScheduleStateFailedValidation
+		scheduledApp.Status.Reason = fmt.Sprintf("%q mode is no longer supported; use cluster mode or SparkConnect instead", mode)
+		if updateErr := r.updateScheduledSparkApplicationStatus(ctx, oldScheduledApp, scheduledApp); updateErr != nil {
+			return ctrl.Result{}, updateErr
 		}
 		return ctrl.Result{}, nil
 	}
@@ -177,8 +191,8 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		}
 		scheduledApp.Status.ScheduleState = v1beta2.ScheduleStateScheduled
 		scheduledApp.Status.Reason = ""
-		if err := r.updateScheduledSparkApplicationStatus(ctx, scheduledApp); err != nil {
-			return ctrl.Result{Requeue: true}, err
+		if err := r.updateScheduledSparkApplicationStatus(ctx, oldScheduledApp, scheduledApp); err != nil {
+			return ctrl.Result{}, err
 		}
 		return ctrl.Result{RequeueAfter: nextRunTime.Sub(now)}, nil
 	case v1beta2.ScheduleStateScheduled:
@@ -186,8 +200,8 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		nextRunTime := scheduledApp.Status.NextRun
 		if nextRunTime.IsZero() {
 			scheduledApp.Status.NextRun = metav1.NewTime(schedule.Next(now))
-			if err := r.updateScheduledSparkApplicationStatus(ctx, scheduledApp); err != nil {
-				return ctrl.Result{Requeue: true}, err
+			if err := r.updateScheduledSparkApplicationStatus(ctx, oldScheduledApp, scheduledApp); err != nil {
+				return ctrl.Result{}, err
 			}
 			return ctrl.Result{RequeueAfter: schedule.Next(now).Sub(now)}, nil
 		}
@@ -198,7 +212,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 
 		ok, err := r.shouldStartNextRun(scheduledApp)
 		if err != nil {
-			return ctrl.Result{Requeue: true}, err
+			return ctrl.Result{}, err
 		}
 		if !ok {
 			return ctrl.Result{RequeueAfter: schedule.Next(now).Sub(now)}, nil
@@ -215,10 +229,10 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		scheduledApp.Status.LastRunName = app.Name
 		scheduledApp.Status.NextRun = metav1.NewTime(schedule.Next(now))
 		if err = r.checkAndUpdatePastRuns(ctx, scheduledApp); err != nil {
-			return ctrl.Result{Requeue: true}, err
+			return ctrl.Result{}, err
 		}
-		if err := r.updateScheduledSparkApplicationStatus(ctx, scheduledApp); err != nil {
-			return ctrl.Result{Requeue: true}, err
+		if err := r.updateScheduledSparkApplicationStatus(ctx, oldScheduledApp, scheduledApp); err != nil {
+			return ctrl.Result{}, err
 		}
 		return ctrl.Result{RequeueAfter: schedule.Next(now).Sub(now)}, nil
 	}
@@ -266,12 +280,11 @@ func (r *Reconciler) createSparkApplication(
 	scheduledApp *v1beta2.ScheduledSparkApplication,
 	t time.Time,
 ) (*v1beta2.SparkApplication, error) {
-	labels := map[string]string{
-		common.LabelScheduledSparkAppName: scheduledApp.Name,
-	}
+	labels := make(map[string]string, len(scheduledApp.Labels)+1)
 	for key, value := range scheduledApp.Labels {
 		labels[key] = value
 	}
+	labels[common.LabelScheduledSparkAppName] = scheduledApp.Name
 	app := &v1beta2.SparkApplication{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      fmt.Sprintf("%s-%s", scheduledApp.Name, formatTimestamp(t, r.options.TimestampPrecision)),
@@ -303,16 +316,23 @@ func (r *Reconciler) shouldStartNextRun(scheduledApp *v1beta2.ScheduledSparkAppl
 		return true, nil
 	}
 
-	sortSparkApplicationsInPlace(apps)
-	// The last run (most recently started) is the first one in the sorted slice.
-	lastRun := apps[0]
 	switch scheduledApp.Spec.ConcurrencyPolicy {
 	case v1beta2.ConcurrencyAllow:
 		return true, nil
 	case v1beta2.ConcurrencyForbid:
-		return r.hasLastRunFinished(lastRun), nil
+		// Scheduled runs have an owner reference without the controller flag.
+		isCurrentSchedule := func(owner metav1.OwnerReference) bool {
+			return owner.UID == scheduledApp.UID
+		}
+		for _, app := range apps {
+			if !r.hasLastRunFinished(app) && slices.ContainsFunc(app.OwnerReferences, isCurrentSchedule) {
+				return false, nil
+			}
+		}
+		return true, nil
 	case v1beta2.ConcurrencyReplace:
-		if err := r.killLastRunIfNotFinished(lastRun); err != nil {
+		sortSparkApplicationsInPlace(apps)
+		if err := r.killLastRunIfNotFinished(apps[0]); err != nil {
 			return false, err
 		}
 		return true, nil
@@ -375,7 +395,7 @@ func (r *Reconciler) checkAndUpdatePastRuns(ctx context.Context, scheduledApp *v
 		scheduledApp.Status.PastSuccessfulRunNames = append(scheduledApp.Status.PastSuccessfulRunNames, app.Name)
 	}
 	for _, app := range toDelete {
-		if err := r.client.Delete(ctx, app, client.GracePeriodSeconds(0)); err != nil {
+		if err := client.IgnoreNotFound(r.client.Delete(ctx, app, client.GracePeriodSeconds(0))); err != nil {
 			return err
 		}
 	}
@@ -390,7 +410,7 @@ func (r *Reconciler) checkAndUpdatePastRuns(ctx context.Context, scheduledApp *v
 		scheduledApp.Status.PastFailedRunNames = append(scheduledApp.Status.PastFailedRunNames, app.Name)
 	}
 	for _, app := range toDelete {
-		if err := r.client.Delete(ctx, app, client.GracePeriodSeconds(0)); err != nil {
+		if err := client.IgnoreNotFound(r.client.Delete(ctx, app, client.GracePeriodSeconds(0))); err != nil {
 			return err
 		}
 	}
@@ -398,7 +418,10 @@ func (r *Reconciler) checkAndUpdatePastRuns(ctx context.Context, scheduledApp *v
 	return nil
 }
 
-func (r *Reconciler) updateScheduledSparkApplicationStatus(ctx context.Context, scheduledApp *v1beta2.ScheduledSparkApplication) error {
+func (r *Reconciler) updateScheduledSparkApplicationStatus(ctx context.Context, old, scheduledApp *v1beta2.ScheduledSparkApplication) error {
+	if equality.Semantic.DeepEqual(old.Status, scheduledApp.Status) {
+		return nil
+	}
 	// logger.Info("Updating SchedulingSparkApplication", "name", scheduledApp.Name, "namespace", scheduledApp.Namespace, "status", scheduledApp.Status)
 	if err := r.client.Status().Update(ctx, scheduledApp); err != nil {
 		return fmt.Errorf("failed to update ScheduledSparkApplication status: %v", err)
@@ -407,7 +430,7 @@ func (r *Reconciler) updateScheduledSparkApplicationStatus(ctx context.Context, 
 	return nil
 }
 
-// listSparkApplications lists SparkApplications that are owned by the given ScheduledSparkApplication and sort them by decreasing order of creation timestamp.
+// listSparkApplications lists SparkApplications with the schedule's name label in its namespace.
 func (r *Reconciler) listSparkApplications(app *v1beta2.ScheduledSparkApplication) ([]*v1beta2.SparkApplication, error) {
 	set := labels.Set{common.LabelScheduledSparkAppName: app.Name}
 	appList := &v1beta2.SparkApplicationList{}

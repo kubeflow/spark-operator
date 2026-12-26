@@ -89,7 +89,7 @@ tests:
           path: spec.template.metadata.labels.key2
           value: value2
 
-  - it: Should add prometheus annotations if `metrics.enable` is true
+  - it: Should add prometheus annotations if `prometheus.metrics.enable` is true
     set:
       prometheus:
         metrics:
@@ -771,6 +771,15 @@ tests:
           path: spec.template.spec.priorityClassName
           value: test-priority-class
 
+  - it: Should add schedulerName if `controller.schedulerName` is set
+    set:
+      controller:
+        schedulerName: test-scheduler
+    asserts:
+      - equal:
+          path: spec.template.spec.schedulerName
+          value: test-scheduler
+
   - it: Should add pod securityContext if `controller.podSecurityContext` is set
     set:
       controller:
@@ -1102,3 +1111,23 @@ tests:
       - isNull:
           path: spec.template.spec.containers[?(@.name=="spark-operator-controller")].startupProbe
 
+
+  - it: Should deploy controller to the release namespace if `namespaceOverride` is not set
+    asserts:
+      - equal:
+          path: metadata.namespace
+          value: spark-operator
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --leader-election-lock-namespace=spark-operator
+
+  - it: Should deploy controller to `namespaceOverride` if set
+    set:
+      namespaceOverride: spark-operator-system
+    asserts:
+      - equal:
+          path: metadata.namespace
+          value: spark-operator-system
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --leader-election-lock-namespace=spark-operator-system
