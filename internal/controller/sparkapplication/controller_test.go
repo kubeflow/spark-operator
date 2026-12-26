@@ -20,6 +20,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"testing"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -30,10 +31,12 @@ import (
 	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/tools/events"
 	"k8s.io/utils/ptr"
 
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
@@ -2025,6 +2028,74 @@ var _ = Describe("SparkApplication Controller", func() {
 		})
 	})
 })
+
+// An application that is suspended while it waits for a retry already has a termination time.
+// The resumed run must not inherit it, or the TTL counts from the end of the earlier run.
+func TestSuspendAndResumeAfterFailedRun(t *testing.T) {
+	g := NewWithT(t)
+	ctx := context.Background()
+	g.Expect(v1beta2.AddToScheme(scheme.Scheme)).To(Succeed())
+
+	app := &v1beta2.SparkApplication{
+		ObjectMeta: metav1.ObjectMeta{Name: "test", Namespace: "default"},
+		Spec: v1beta2.SparkApplicationSpec{
+			MainApplicationFile: ptr.To("local:///dummy.jar"),
+			Suspend:             ptr.To(true),
+			TimeToLiveSeconds:   ptr.To[int64](600),
+			RestartPolicy: v1beta2.RestartPolicy{
+				Type:                   v1beta2.RestartPolicyOnFailure,
+				OnFailureRetries:       ptr.To[int32](3),
+				OnFailureRetryInterval: ptr.To[int64](7200),
+			},
+		},
+		Status: v1beta2.SparkApplicationStatus{
+			AppState:                  v1beta2.ApplicationState{State: v1beta2.ApplicationStateFailing},
+			SubmissionAttempts:        1,
+			ExecutionAttempts:         1,
+			LastSubmissionAttemptTime: metav1.NewTime(time.Now().Add(-2 * time.Hour)),
+			TerminationTime:           metav1.NewTime(time.Now().Add(-time.Hour)),
+		},
+	}
+	v1beta2.SetSparkApplicationDefaults(app)
+	key := client.ObjectKeyFromObject(app)
+	c := fake.NewClientBuilder().WithScheme(scheme.Scheme).WithObjects(app).WithStatusSubresource(app).Build()
+	reconciler := sparkapplication.NewReconciler(
+		nil,
+		c.Scheme(),
+		c,
+		events.NewFakeRecorder(20),
+		nil,
+		&recordingSubmitter{},
+		sparkapplication.Options{Namespaces: []string{key.Namespace}, MaxTrackedExecutorPerApp: 10},
+	)
+	reconcileTo := func(state v1beta2.ApplicationStateType) *v1beta2.SparkApplication {
+		t.Helper()
+		_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		g.Expect(err).NotTo(HaveOccurred())
+		got := &v1beta2.SparkApplication{}
+		g.Expect(c.Get(ctx, key, got)).To(Succeed())
+		g.Expect(got.Status.AppState.State).To(Equal(state))
+		return got
+	}
+
+	reconcileTo(v1beta2.ApplicationStateSuspending)
+	app = reconcileTo(v1beta2.ApplicationStateSuspended)
+	g.Expect(app.Status.TerminationTime.IsZero()).To(BeTrue(), "termination time of the earlier run is still set")
+
+	app.Spec.Suspend = ptr.To(false)
+	g.Expect(c.Update(ctx, app)).To(Succeed())
+	reconcileTo(v1beta2.ApplicationStateResuming)
+	reconcileTo(v1beta2.ApplicationStateSubmitted)
+
+	driverPod := createDriverPod(key.Name, key.Namespace)
+	driverPod.Status.Phase = corev1.PodSucceeded
+	g.Expect(c.Create(ctx, driverPod)).To(Succeed())
+	app = reconcileTo(v1beta2.ApplicationStateSucceeding)
+	g.Expect(app.Status.TerminationTime.Time).To(BeTemporally("~", time.Now(), time.Minute))
+	reconcileTo(v1beta2.ApplicationStateCompleted)
+	// The TTL has only just started, so the application must survive this reconcile.
+	reconcileTo(v1beta2.ApplicationStateCompleted)
+}
 
 func getDriverNamespacedName(appName string, appNamespace string) types.NamespacedName {
 	return types.NamespacedName{
