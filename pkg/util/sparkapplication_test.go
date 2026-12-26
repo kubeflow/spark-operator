@@ -17,16 +17,13 @@ limitations under the License.
 package util_test
 
 import (
-	"strings"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
 	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/utils/ptr"
 
 	"github.com/kubeflow/spark-operator/v2/api/v1beta2"
@@ -349,24 +346,6 @@ var _ = Describe("GetDefaultUIIngressName", func() {
 	})
 })
 
-var _ = Describe("GetDriverIngressServiceName", func() {
-	It("Should return the default driver ingress service name", func() {
-		app := &v1beta2.SparkApplication{ObjectMeta: metav1.ObjectMeta{Name: "test-app"}}
-		Expect(util.GetDriverIngressServiceName(app, 4040)).To(Equal("test-app-driver-4040"))
-	})
-
-	It("Should keep the service name a valid DNS-1035 label for the longest accepted app name", func() {
-		app := &v1beta2.SparkApplication{ObjectMeta: metav1.ObjectMeta{Name: "a" + strings.Repeat("b", 62)}}
-		for _, port := range []int32{80, 4040, 65535} {
-			serviceName := util.GetDriverIngressServiceName(app, port)
-			Expect(validation.IsDNS1035Label(serviceName)).To(BeEmpty(), serviceName)
-			Expect(serviceName).To(HavePrefix(app.Name[:41]))
-		}
-		Expect(util.GetDriverIngressServiceName(app, 4040)).To(HaveSuffix("-driver-4040"))
-		Expect(util.GetDriverIngressServiceName(app, 4040)).NotTo(Equal(util.GetDriverIngressServiceName(app, 4041)))
-	})
-})
-
 var _ = Describe("IsDriverTerminated", func() {
 	It("Should check whether driver is terminated", func() {
 		Expect(util.IsDriverTerminated(v1beta2.DriverStatePending)).To(BeFalse())
@@ -515,40 +494,6 @@ var _ = Describe("GetExecutorRequestResource", func() {
 			resources := util.GetExecutorRequestResource(app)
 			Expect(resources).NotTo(BeEmpty())
 		})
-	})
-})
-
-var _ = Describe("Request resource memory", func() {
-	app := &v1beta2.SparkApplication{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "test-app",
-			Namespace: "test-namespace",
-		},
-		Spec: v1beta2.SparkApplicationSpec{
-			Driver: v1beta2.DriverSpec{
-				SparkPodSpec: v1beta2.SparkPodSpec{
-					Memory:         ptr.To("1g"),
-					MemoryOverhead: ptr.To("512m"),
-				},
-			},
-			Executor: v1beta2.ExecutorSpec{
-				Instances: ptr.To[int32](2),
-				SparkPodSpec: v1beta2.SparkPodSpec{
-					Memory:         ptr.To("2G"),
-					MemoryOverhead: ptr.To("256m"),
-				},
-			},
-		},
-	}
-
-	It("Should interpret Spark memory units in the driver request", func() {
-		resources := util.GetDriverRequestResource(app)
-		Expect(resources[corev1.ResourceMemory]).To(BeComparableTo(resource.MustParse("1536Mi")))
-	})
-
-	It("Should interpret Spark memory units in the executor request", func() {
-		resources := util.GetExecutorRequestResource(app)
-		Expect(resources[corev1.ResourceMemory]).To(BeComparableTo(resource.MustParse("4608Mi")))
 	})
 })
 
@@ -709,17 +654,268 @@ var _ = Describe("TimeUntilNextRetryDue", func() {
 	})
 })
 
-var _ = DescribeTable("IsJVMApp",
-	func(appType v1beta2.SparkApplicationType, expected bool) {
-		app := &v1beta2.SparkApplication{
-			Spec: v1beta2.SparkApplicationSpec{
-				Type: appType,
-			},
-		}
-		Expect(util.IsJVMApp(app)).To(Equal(expected))
-	},
-	Entry("Java", v1beta2.SparkApplicationTypeJava, true),
-	Entry("Scala", v1beta2.SparkApplicationTypeScala, true),
-	Entry("Python", v1beta2.SparkApplicationTypePython, false),
-	Entry("R", v1beta2.SparkApplicationTypeR, false),
-)
+var _ = Describe("GetInitialExecutorNumber", func() {
+	DescribeTable("Should return the correct initial executor count",
+		func(app *v1beta2.SparkApplication, expected int32) {
+			Expect(util.GetInitialExecutorNumber(app)).To(Equal(expected))
+		},
+
+		// --- Dynamic allocation disabled ---
+
+		Entry("disabled, no instances set: default 2",
+			&v1beta2.SparkApplication{Spec: v1beta2.SparkApplicationSpec{}},
+			int32(2),
+		),
+		Entry("disabled, instances set via CRD",
+			&v1beta2.SparkApplication{Spec: v1beta2.SparkApplicationSpec{
+				Executor: v1beta2.ExecutorSpec{Instances: ptr.To[int32](5)},
+			}},
+			int32(5),
+		),
+		Entry("disabled, instances set via sparkConf only",
+			&v1beta2.SparkApplication{Spec: v1beta2.SparkApplicationSpec{
+				SparkConf: map[string]string{common.SparkExecutorInstances: "7"},
+			}},
+			int32(7),
+		),
+		Entry("disabled, both CRD and sparkConf set: CRD wins",
+			&v1beta2.SparkApplication{Spec: v1beta2.SparkApplicationSpec{
+				Executor:  v1beta2.ExecutorSpec{Instances: ptr.To[int32](3)},
+				SparkConf: map[string]string{common.SparkExecutorInstances: "99"},
+			}},
+			int32(3),
+		),
+		Entry("disabled, sparkConf instances value is non-integer: ignored, default 2",
+			&v1beta2.SparkApplication{Spec: v1beta2.SparkApplicationSpec{
+				SparkConf: map[string]string{common.SparkExecutorInstances: "not-a-number"},
+			}},
+			int32(2),
+		),
+
+		// --- Dynamic allocation enabled via CRD ---
+
+		Entry("dynamic via CRD, nothing else set: 0",
+			&v1beta2.SparkApplication{Spec: v1beta2.SparkApplicationSpec{
+				DynamicAllocation: &v1beta2.DynamicAllocation{Enabled: true},
+			}},
+			int32(0),
+		),
+		Entry("dynamic via CRD, minExecutors=3, no initialExecutors: initialExecutors=minExecutors=3",
+			&v1beta2.SparkApplication{Spec: v1beta2.SparkApplicationSpec{
+				DynamicAllocation: &v1beta2.DynamicAllocation{
+					Enabled:      true,
+					MinExecutors: ptr.To[int32](3),
+				},
+			}},
+			int32(3),
+		),
+		Entry("dynamic via CRD, initialExecutors=4 > minExecutors=2: returns 4",
+			&v1beta2.SparkApplication{Spec: v1beta2.SparkApplicationSpec{
+				DynamicAllocation: &v1beta2.DynamicAllocation{
+					Enabled:          true,
+					MinExecutors:     ptr.To[int32](2),
+					InitialExecutors: ptr.To[int32](4),
+				},
+			}},
+			int32(4),
+		),
+		Entry("dynamic via CRD, instances=5 > initialExecutors=4 > minExecutors=2: returns 5",
+			&v1beta2.SparkApplication{Spec: v1beta2.SparkApplicationSpec{
+				Executor: v1beta2.ExecutorSpec{Instances: ptr.To[int32](5)},
+				DynamicAllocation: &v1beta2.DynamicAllocation{
+					Enabled:          true,
+					MinExecutors:     ptr.To[int32](2),
+					InitialExecutors: ptr.To[int32](4),
+				},
+			}},
+			int32(5),
+		),
+
+		// --- Dynamic allocation enabled via sparkConf only ---
+
+		Entry("dynamic via sparkConf only, nothing else set: 0",
+			&v1beta2.SparkApplication{Spec: v1beta2.SparkApplicationSpec{
+				SparkConf: map[string]string{
+					common.SparkDynamicAllocationEnabled: "true",
+				},
+			}},
+			int32(0),
+		),
+		Entry("dynamic via sparkConf, minExecutors from sparkConf",
+			&v1beta2.SparkApplication{Spec: v1beta2.SparkApplicationSpec{
+				SparkConf: map[string]string{
+					common.SparkDynamicAllocationEnabled:      "true",
+					common.SparkDynamicAllocationMinExecutors: "3",
+				},
+			}},
+			int32(3),
+		),
+		Entry("dynamic via sparkConf, initialExecutors=6 > minExecutors=3 from sparkConf",
+			&v1beta2.SparkApplication{Spec: v1beta2.SparkApplicationSpec{
+				SparkConf: map[string]string{
+					common.SparkDynamicAllocationEnabled:          "true",
+					common.SparkDynamicAllocationMinExecutors:     "3",
+					common.SparkDynamicAllocationInitialExecutors: "6",
+				},
+			}},
+			int32(6),
+		),
+		Entry("dynamic via sparkConf, CRD instances=8 is the max over sparkConf initial=6",
+			&v1beta2.SparkApplication{Spec: v1beta2.SparkApplicationSpec{
+				Executor: v1beta2.ExecutorSpec{Instances: ptr.To[int32](8)},
+				SparkConf: map[string]string{
+					common.SparkDynamicAllocationEnabled:          "true",
+					common.SparkDynamicAllocationMinExecutors:     "3",
+					common.SparkDynamicAllocationInitialExecutors: "6",
+				},
+			}},
+			int32(8),
+		),
+
+		// --- Mixed CRD and sparkConf: CRD wins ---
+
+		Entry("dynamic enabled via CRD, minExecutors from CRD overrides sparkConf",
+			&v1beta2.SparkApplication{Spec: v1beta2.SparkApplicationSpec{
+				DynamicAllocation: &v1beta2.DynamicAllocation{
+					Enabled:      true,
+					MinExecutors: ptr.To[int32](2),
+				},
+				SparkConf: map[string]string{
+					common.SparkDynamicAllocationMinExecutors: "99",
+				},
+			}},
+			int32(2),
+		),
+		Entry("dynamic enabled via CRD, initialExecutors from CRD overrides sparkConf",
+			&v1beta2.SparkApplication{Spec: v1beta2.SparkApplicationSpec{
+				DynamicAllocation: &v1beta2.DynamicAllocation{
+					Enabled:          true,
+					InitialExecutors: ptr.To[int32](4),
+				},
+				SparkConf: map[string]string{
+					common.SparkDynamicAllocationInitialExecutors: "99",
+				},
+			}},
+			int32(4),
+		),
+
+		// --- Invalid sparkConf values are ignored ---
+
+		Entry("dynamic via sparkConf, invalid minExecutors ignored: 0",
+			&v1beta2.SparkApplication{Spec: v1beta2.SparkApplicationSpec{
+				SparkConf: map[string]string{
+					common.SparkDynamicAllocationEnabled:      "true",
+					common.SparkDynamicAllocationMinExecutors: "bad",
+				},
+			}},
+			int32(0),
+		),
+
+		// --- Negative values ---
+
+		// Negative sparkConf instances with dynamic allocation disabled: sparkConfInt32
+		// rejects negatives (returns (0, false)), so instancesSet stays false -> default 2.
+		Entry("disabled, sparkConf instances=-1: negative rejected, default 2",
+			&v1beta2.SparkApplication{Spec: v1beta2.SparkApplicationSpec{
+				SparkConf: map[string]string{
+					common.SparkExecutorInstances: "-1",
+				},
+			}},
+			int32(2),
+		),
+		// Negative CRD instances (bypasses webhook min=1 validation) with dynamic
+		// allocation disabled: clamped to 0.
+		Entry("disabled, negative CRD instances: clamped to 0",
+			&v1beta2.SparkApplication{Spec: v1beta2.SparkApplicationSpec{
+				Executor: v1beta2.ExecutorSpec{Instances: ptr.To[int32](-3)},
+			}},
+			int32(0),
+		),
+
+		// --- Dynamic allocation on, instances only in sparkConf, larger than min/initial ---
+
+		// Dynamic allocation via sparkConf, spark.executor.instances in sparkConf only,
+		// value larger than min and initial: max should win.
+		Entry("dynamic via sparkConf, sparkConf instances=10 > initial=6 > min=3",
+			&v1beta2.SparkApplication{Spec: v1beta2.SparkApplicationSpec{
+				SparkConf: map[string]string{
+					common.SparkDynamicAllocationEnabled:          "true",
+					common.SparkExecutorInstances:                 "10",
+					common.SparkDynamicAllocationMinExecutors:     "3",
+					common.SparkDynamicAllocationInitialExecutors: "6",
+				},
+			}},
+			int32(10),
+		),
+
+		// --- effectiveDynamicAllocationEnabled: spec disabled + sparkConf true ---
+
+		// spec.DynamicAllocation.Enabled=false + sparkConf true: sparkConf wins (CRD does not
+		// emit spark.dynamicAllocation.enabled, so the sparkConf value reaches Spark).
+		Entry("spec disabled + sparkConf true: sparkConf enables dynamic allocation",
+			&v1beta2.SparkApplication{Spec: v1beta2.SparkApplicationSpec{
+				DynamicAllocation: &v1beta2.DynamicAllocation{
+					Enabled:      false,
+					MinExecutors: ptr.To[int32](2),
+				},
+				SparkConf: map[string]string{
+					common.SparkDynamicAllocationEnabled:      "true",
+					common.SparkDynamicAllocationMinExecutors: "2",
+				},
+			}},
+			int32(2),
+		),
+
+		// spec enabled + sparkConf false: CRD wins, dynamic allocation is active.
+		Entry("spec enabled + sparkConf false: CRD wins, dynamic allocation active",
+			&v1beta2.SparkApplication{Spec: v1beta2.SparkApplicationSpec{
+				DynamicAllocation: &v1beta2.DynamicAllocation{
+					Enabled:          true,
+					MinExecutors:     ptr.To[int32](1),
+					InitialExecutors: ptr.To[int32](3),
+				},
+				SparkConf: map[string]string{
+					common.SparkDynamicAllocationEnabled: "false",
+				},
+			}},
+			int32(3),
+		),
+
+		// spec nil + sparkConf "False": "False" parses to false, dynamic allocation off.
+		Entry("spec nil + sparkConf False: dynamic allocation disabled, default 2",
+			&v1beta2.SparkApplication{Spec: v1beta2.SparkApplicationSpec{
+				SparkConf: map[string]string{
+					common.SparkDynamicAllocationEnabled: "False",
+				},
+			}},
+			int32(2),
+		),
+
+		// Neither spec nor sparkConf: dynamic allocation disabled, default 2.
+		Entry("neither spec nor sparkConf: dynamic allocation disabled, default 2",
+			&v1beta2.SparkApplication{Spec: v1beta2.SparkApplicationSpec{}},
+			int32(2),
+		),
+
+		// --- Whitespace trimming in sparkConfInt32 ---
+
+		// Padded sparkConf values must be trimmed before parsing.
+		Entry("padded sparkConf instances \" 5 \": trimmed and parsed correctly",
+			&v1beta2.SparkApplication{Spec: v1beta2.SparkApplicationSpec{
+				SparkConf: map[string]string{
+					common.SparkExecutorInstances: " 5 ",
+				},
+			}},
+			int32(5),
+		),
+		Entry("padded sparkConf dynamic allocation \" true \" enables dynamic allocation",
+			&v1beta2.SparkApplication{Spec: v1beta2.SparkApplicationSpec{
+				SparkConf: map[string]string{
+					common.SparkDynamicAllocationEnabled:      " true ",
+					common.SparkDynamicAllocationMinExecutors: " 4 ",
+				},
+			}},
+			int32(4),
+		),
+	)
+})

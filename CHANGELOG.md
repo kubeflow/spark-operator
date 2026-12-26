@@ -1,5 +1,21 @@
 # Changelog
 
+## [Unreleased]
+
+### Bug Fixes
+
+- fix(volcano): Volcano PodGroup `minResources` now includes the default memory overhead (0.1Ã— for JVM/Scala, 0.4Ã— for Python/R, floor 384 Mi), the default 1 GiB heap when `spec.driver.memory` / `spec.executor.memory` is omitted, and the initial executor count from dynamic allocation. `spec.sparkConf` memory settings and factor keys are honored. Fixes #2244. ([#3196](https://github.com/kubeflow/spark-operator/pull/3196) by [@Rajadi16](https://github.com/Rajadi16))
+
+### Behavior Changes
+
+- **Volcano / YuniKorn**: memory, memoryOverhead and memoryOverheadFactor keys in `spec.sparkConf` are now honored for gang-scheduling reservations. Unitless memory values (e.g. `"2048"`) are parsed as MiB; `spark.memory.offHeap.size` remains bytes. When `spec.driver.memory` / `spec.executor.memory` is omitted, a 1 GiB default heap is reserved (previously 0 heap + 384 Mi minimum overhead).
+- **Whitespace in sparkConf memory values is ignored**, as in Spark's own conf parsing (e.g. `" 512m "` is treated as `512m`).
+- **Fail-fast on invalid memory**: An unparsable memory value in `spec.sparkConf` (e.g. `spark.executor.memory: "2widgets"`) now fails scheduling and aborts submission. Previously such specs ran with an under-reserved PodGroup. For Volcano, set `spec.batchSchedulerOptions.resources` to override and bypass the calculation. For YuniKorn, the sparkConf value must be corrected. The admission webhook does not validate these strings.
+- **Spark boolean parsing**: `spark.memory.offHeap.enabled` and `spark.dynamicAllocation.enabled` in `spec.sparkConf` now use Spark's boolean semantics â€” case-insensitive, whitespace-trimmed, only `"true"` / `"false"` accepted. An invalid off-heap flag now fails scheduling.
+- **`spark.dynamicAllocation.enabled=true` via sparkConf only** is now honored when computing the initial executor count for the PodGroup.
+- **Per-component MiB rounding**: heap, overhead, pyspark and off-heap contributions are each floored to whole MiB individually before being summed, matching Spark's own calculation.
+- **`spark.{driver,executor}.minMemoryOverhead` (Spark 4+, SPARK-47208)** are honored. On Spark < 4 these keys are ignored by Spark but honored by the operator, which may over-reserve overhead if the keys are set.
+- **Spark 3.3+ note**: `spark.driver.memoryOverheadFactor` and `spark.executor.memoryOverheadFactor` (SPARK-38194) require Spark 3.3+. On Spark â‰¤ 3.2, Spark ignores them but the operator honors them, which over-reserves the PodGroup. Use `spark.kubernetes.memoryOverheadFactor` or `spec.memoryOverheadFactor` on older Spark.
 ## [v2.6.1](https://github.com/kubeflow/spark-operator/tree/v2.6.1) (2026-12-04)
 
 ### Bug Fixes
@@ -90,7 +106,7 @@
 ### Tests
 
 - test(scheduler): add unit tests for the batch scheduler registry ([#3232](https://github.com/kubeflow/spark-operator/pull/3232) by [@vikas-saxena02](https://github.com/vikas-saxena02))
-- test(e2e): run SparkConnect query on the Connect server, not a local … ([#3239](https://github.com/kubeflow/spark-operator/pull/3239) by [@vikas-saxena02](https://github.com/vikas-saxena02))
+- test(e2e): run SparkConnect query on the Connect server, not a local â€¦ ([#3239](https://github.com/kubeflow/spark-operator/pull/3239) by [@vikas-saxena02](https://github.com/vikas-saxena02))
 - test: add unit tests for LogConstructor ([#3181](https://github.com/kubeflow/spark-operator/pull/3181) by [@magic-peach](https://github.com/magic-peach))
 - test: add unit tests for SumResourceList ([#3200](https://github.com/kubeflow/spark-operator/pull/3200) by [@pratik-naik003](https://github.com/pratik-naik003))
 - test(util): add unit tests for InitializeIngressCapabilities ([#3156](https://github.com/kubeflow/spark-operator/pull/3156) by [@magic-peach](https://github.com/magic-peach))
@@ -928,7 +944,7 @@
 - use github container registry instead of gcr.io for releases ([#1422](https://github.com/kubeflow/spark-operator/pull/1422) by [@TomHellier](https://github.com/TomHellier))
 - Fixes an error that was preventing the pods from being mutated ([#1421](https://github.com/kubeflow/spark-operator/pull/1421) by [@ssullivan](https://github.com/ssullivan))
 - Make github actions more feature complete ([#1418](https://github.com/kubeflow/spark-operator/pull/1418) by [@TomHellier](https://github.com/TomHellier))
-- Resolves an error when deploying the webhook where the k8s api indica… ([#1413](https://github.com/kubeflow/spark-operator/pull/1413) by [@ssullivan](https://github.com/ssullivan))
+- Resolves an error when deploying the webhook where the k8s api indicaâ€¦ ([#1413](https://github.com/kubeflow/spark-operator/pull/1413) by [@ssullivan](https://github.com/ssullivan))
 
 [Full Changelog](https://github.com/kubeflow/spark-operator/compare/spark-operator-chart-1.1.15...spark-operator-chart-1.1.18)
 
