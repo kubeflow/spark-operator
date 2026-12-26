@@ -22,20 +22,22 @@ metadata:
 spec:
   type: Scala
   mode: cluster
-  image: {IMAGE_REGISTRY}/{IMAGE_REPOSITORY}/docker.io/apache/spark:4.0.4-gcs-prometheus
+  # Stock docker.io/apache/spark:4.2.1 plus the Prometheus JMX exporter Java agent jar.
+  # To build it, see docs/website/user-guide/monitoring-with-jmx-and-prometheus.md.
+  image: "<your-repo>/spark-jmx:4.2.1"
   imagePullPolicy: Always
   mainClass: org.apache.spark.examples.SparkPi
   mainApplicationFile: local:///opt/spark/examples/jars/spark-examples.jar
   arguments:
   - "100000"
-  sparkVersion: 4.0.4
+  sparkVersion: 4.2.1
   restartPolicy:
     type: Never
   driver:
     cores: 1
     memory: 512m
     labels:
-      version: 4.0.0
+      version: 4.2.1
     serviceAccount: spark-operator-spark
     securityContext:
       capabilities:
@@ -62,10 +64,12 @@ spec:
       seccompProfile:
         type: RuntimeDefault
     labels:
-      version: 4.0.0
+      version: 4.2.1
   monitoring:
     exposeDriverMetrics: true
+    # Spark Operator 2.6.0+ submits with Spark 4.2, whose NetworkPolicy can keep Prometheus away
+    # from the executors; see docs/website/user-guide/monitoring-with-jmx-and-prometheus.md.
     exposeExecutorMetrics: true
     prometheus:
-      jmxExporterJar: /prometheus/jmx_prometheus_javaagent-0.11.0.jar
+      jmxExporterJar: /opt/spark/jars/jmx_prometheus_javaagent-1.7.0.jar
       port: 8090
