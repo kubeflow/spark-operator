@@ -427,6 +427,88 @@ var _ = Describe("mutateServerPod", func() {
 			Expect(container.ReadinessProbe.TCPSocket.Port).To(Equal(intstr.FromInt(16002)))
 		})
 
+		It("uses the configured driver ports without appending defaults", func() {
+			conn.Spec.SparkConf = map[string]string{
+				sparkConnectBindingPortKey:       "16002",
+				common.SparkUIPortKey:            "14040",
+				"spark.driver.port":              "8100",
+				"spark.driver.blockManager.port": "8101",
+			}
+			pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: conn.Namespace}}
+			Expect(reconciler.mutateServerPod(context.TODO(), conn, pod)).To(Succeed())
+			var ports []int32
+			for _, port := range pod.Spec.Containers[0].Ports {
+				ports = append(ports, port.ContainerPort)
+			}
+			Expect(ports).To(ConsistOf(int32(8100), int32(8101), int32(14040), int32(16002)))
+			args := pod.Spec.Containers[0].Args
+			Expect(args).To(ContainElements("spark.driver.port=8100", "spark.driver.blockManager.port=8101"))
+			Expect(args).NotTo(ContainElement("spark.driver.port=7078"))
+			Expect(args).NotTo(ContainElement("spark.driver.blockManager.port=7079"))
+
+			conn.Spec.SparkConf = nil
+			svc := &corev1.Service{ObjectMeta: metav1.ObjectMeta{Namespace: conn.Namespace}}
+			Expect(reconciler.mutateServerService(context.TODO(), conn, svc, pod)).To(Succeed())
+			Expect(svc.Spec.Ports[2].TargetPort).To(Equal(intstr.FromInt(14040)))
+			Expect(svc.Spec.Ports[3].TargetPort).To(Equal(intstr.FromInt(16002)))
+			Expect(svc.Spec.Ports[0].Port).To(Equal(int32(7078)))
+			Expect(svc.Spec.Ports[0].TargetPort).To(Equal(intstr.FromInt(8100)))
+			Expect(svc.Spec.Ports[1].Port).To(Equal(int32(7079)))
+			Expect(svc.Spec.Ports[1].TargetPort).To(Equal(intstr.FromInt(8101)))
+
+			conn.Spec.SparkConf = map[string]string{driverRPCPortKey: "16002"}
+			replacement := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: conn.Namespace}}
+			Expect(reconciler.mutateServerPod(context.TODO(), conn, replacement)).To(Succeed())
+			updateServerServiceTargetPorts(svc, replacement)
+			Expect(svc.Spec.Ports[3].TargetPort).To(Equal(intstr.FromInt(sparkConnectServerPort)))
+			Expect(svc.Spec.Ports[0].TargetPort).To(Equal(intstr.FromInt(16002)))
+			conn.Spec.SparkConf = nil
+			defaultPod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: conn.Namespace}}
+			Expect(reconciler.mutateServerPod(context.TODO(), conn, defaultPod)).To(Succeed())
+			updateServerServiceTargetPorts(svc, defaultPod)
+			Expect(svc.Spec.Ports[0].TargetPort).To(Equal(intstr.FromInt(7078)))
+			Expect(svc.Spec.Ports[1].TargetPort).To(Equal(intstr.FromInt(7079)))
+			Expect(svc.Annotations).To(BeEmpty())
+		})
+
+		It("respects the last driver flag on older pods and preserves custom targets", func() {
+			svc := &corev1.Service{ObjectMeta: metav1.ObjectMeta{Namespace: conn.Namespace}}
+			Expect(reconciler.mutateServerService(context.TODO(), conn, svc, nil)).To(Succeed())
+			pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: conn.Namespace}}
+			Expect(reconciler.mutateServerPod(context.TODO(), conn, pod)).To(Succeed())
+			pod.Spec.Containers[0].Args = []string{
+				"--conf", "spark.driver.port=8100", "--conf", "spark.driver.port=7078",
+				"--conf", "spark.driver.blockManager.port=8101",
+			}
+			svc.Spec.Ports[1].TargetPort = intstr.FromString("custom")
+			updateServerServiceTargetPorts(svc, pod)
+			Expect(svc.Spec.Ports[0].TargetPort).To(Equal(intstr.FromInt(7078)))
+			Expect(svc.Spec.Ports[1].TargetPort).To(Equal(intstr.FromString("custom")))
+			svc.Spec.Ports[1].TargetPort = intstr.FromInt(9000)
+			updateServerServiceTargetPorts(svc, pod)
+			Expect(svc.Spec.Ports[1].TargetPort).To(Equal(intstr.FromInt(9000)))
+		})
+
+		It("checks for collisions after applying driver port defaults", func() {
+			for _, conf := range []map[string]string{
+				{"spark.driver.port": "7079"},
+				{"spark.driver.blockManager.port": "7078"},
+				{"spark.driver.port": "8100", "spark.driver.blockManager.port": "8100"},
+			} {
+				conn.Spec.SparkConf = conf
+				_, err := driverConfOption(conn)
+				Expect(err).To(MatchError(ContainSubstring("must be different")))
+			}
+		})
+
+		It("rejects driver ports that cannot be Service targets", func() {
+			for _, value := range []string{"0", "65536", "invalid"} {
+				conn.Spec.SparkConf = map[string]string{"spark.driver.port": value}
+				_, err := driverConfOption(conn)
+				Expect(err).To(MatchError(ContainSubstring("spark.driver.port")))
+			}
+		})
+
 		It("should pass each generated option as a separate container argument", func() {
 			redactionRegex := "(?i)secret|password|token|access[.]key"
 			conn.Spec.SparkConf = map[string]string{
