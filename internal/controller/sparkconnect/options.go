@@ -18,6 +18,7 @@ package sparkconnect
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 
 	"k8s.io/apimachinery/pkg/util/validation"
@@ -180,6 +181,23 @@ func hadoopConfOption(conn *v1alpha1.SparkConnect) ([]string, error) {
 	return args, nil
 }
 
+var driverPorts = [...]struct {
+	key  string
+	name string
+	port int32
+}{
+	{"spark.driver.port", "driver-rpc", 7078},
+	{"spark.driver.blockManager.port", "blockmanager", 7079},
+}
+
+func parseDriverPort(value string) (int32, error) {
+	port, err := strconv.ParseUint(value, 10, 16)
+	if err != nil || port == 0 {
+		return 0, fmt.Errorf("expected a port between 1 and 65535")
+	}
+	return int32(port), nil
+}
+
 func driverConfOption(conn *v1alpha1.SparkConnect) ([]string, error) {
 	var args []string
 	var property string
@@ -206,8 +224,23 @@ func driverConfOption(conn *v1alpha1.SparkConnect) ([]string, error) {
 
 	// Property "spark.driver.host" is appended by the container entrypoint, which
 	// resolves POD_IP at runtime and wraps IPv6 addresses in brackets.
-	args = append(args, "--conf", "spark.driver.port=7078")
-	args = append(args, "--conf", "spark.driver.blockManager.port=7079")
+	var previousPort int32
+	for _, driverPort := range driverPorts {
+		port := driverPort.port
+		if value, configured := conn.Spec.SparkConf[driverPort.key]; configured {
+			var err error
+			port, err = parseDriverPort(value)
+			if err != nil {
+				return nil, fmt.Errorf("invalid %s: %w", driverPort.key, err)
+			}
+		} else {
+			args = append(args, "--conf", fmt.Sprintf("%s=%d", driverPort.key, port))
+		}
+		if port == previousPort {
+			return nil, fmt.Errorf("spark.driver.port and spark.driver.blockManager.port must be different")
+		}
+		previousPort = port
+	}
 
 	// Driver pod name
 	args = append(args, "--conf", fmt.Sprintf("%s=%s", common.SparkKubernetesDriverPodName, fmt.Sprintf("%s-server", conn.Name)))
