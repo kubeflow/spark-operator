@@ -76,6 +76,29 @@ var _ = Describe("Certificate Provider", func() {
 
 	})
 
+	It("creates a missing internal Secret and reuses it on the next sync", func(ctx SpecContext) {
+		key := types.NamespacedName{Name: "webhook-bootstrap", Namespace: "default"}
+		cp := certificate.NewProvider(k8sClient, key.Name, key.Namespace, false)
+		Expect(cp.SyncSecret(ctx, key.Name, key.Namespace)).To(Succeed())
+		secret := &corev1.Secret{}
+		Expect(k8sClient.Get(ctx, key, secret)).To(Succeed())
+		DeferCleanup(func(ctx SpecContext) {
+			Expect(k8sClient.Delete(ctx, secret)).To(Succeed())
+		})
+		for _, field := range []string{common.CAKeyPem, common.CACertPem, common.ServerKeyPem, common.ServerCertPem} {
+			Expect(secret.Data[field]).NotTo(BeEmpty(), field)
+		}
+
+		restarted := certificate.NewProvider(k8sClient, key.Name, key.Namespace, false)
+		Expect(restarted.SyncSecret(ctx, key.Name, key.Namespace)).To(Succeed())
+		current := &corev1.Secret{}
+		Expect(k8sClient.Get(ctx, key, current)).To(Succeed())
+		Expect(current.ResourceVersion).To(Equal(secret.ResourceVersion))
+		cert, err := restarted.ServerCert()
+		Expect(err).NotTo(HaveOccurred())
+		Expect(cert).To(Equal(secret.Data[common.ServerCertPem]))
+	})
+
 	Context("The data of webhook secret is empty", func() {
 		ctx := context.Background()
 		secretName := "spark-operator-webhook-secret"
@@ -151,6 +174,37 @@ var _ = Describe("Certificate Provider", func() {
 		AfterEach(func() {
 			By("Deleting the webhook secret")
 			Expect(k8sClient.Delete(ctx, secret)).To(Succeed())
+		})
+
+		DescribeTable("repairs an incomplete internal Secret without dropping unrelated data",
+			func(field string) {
+				delete(secret.Data, field)
+				secret.Data["extra"] = []byte("keep")
+				Expect(k8sClient.Update(ctx, secret)).To(Succeed())
+
+				cp := certificate.NewProvider(k8sClient, key.Name, key.Namespace, false)
+				Expect(cp.SyncSecret(ctx, key.Name, key.Namespace)).To(Succeed())
+				current := &corev1.Secret{}
+				Expect(k8sClient.Get(ctx, key, current)).To(Succeed())
+				Expect(current.Data[field]).NotTo(BeEmpty())
+				Expect(current.Data["extra"]).To(Equal([]byte("keep")))
+			},
+			Entry("CA key", common.CAKeyPem),
+			Entry("CA certificate", common.CACertPem),
+			Entry("server key", common.ServerKeyPem),
+			Entry("server certificate", common.ServerCertPem),
+		)
+
+		It("returns an error without replacing a malformed internal Secret", func() {
+			secret.Data[common.ServerCertPem] = []byte("invalid PEM")
+			Expect(k8sClient.Update(ctx, secret)).To(Succeed())
+
+			cp := certificate.NewProvider(k8sClient, key.Name, key.Namespace, false)
+			Expect(cp.SyncSecret(ctx, key.Name, key.Namespace)).To(HaveOccurred())
+			current := &corev1.Secret{}
+			Expect(k8sClient.Get(ctx, key, current)).To(Succeed())
+			Expect(current.ResourceVersion).To(Equal(secret.ResourceVersion))
+			Expect(current.Data).To(Equal(secret.Data))
 		})
 
 		It("Should synchronize webhook certificates data", func() {
