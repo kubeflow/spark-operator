@@ -244,11 +244,12 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (reconcile
 		return reconcile.Result{}, err
 	}
 
-	if err := r.createOrUpdateServerPod(ctx, conn); err != nil {
+	pod, err := r.createOrUpdateServerPod(ctx, conn)
+	if err != nil {
 		return reconcile.Result{}, err
 	}
 
-	if err := r.createOrUpdateServerService(ctx, conn); err != nil {
+	if err := r.createOrUpdateServerService(ctx, conn, pod); err != nil {
 		return reconcile.Result{}, err
 	}
 
@@ -313,7 +314,7 @@ func (r *Reconciler) mutateConfigMap(_ context.Context, conn *v1alpha1.SparkConn
 }
 
 // createOrUpdateServerPod creates or updates the server pod for the SparkConnect resource.
-func (r *Reconciler) createOrUpdateServerPod(ctx context.Context, conn *v1alpha1.SparkConnect) error {
+func (r *Reconciler) createOrUpdateServerPod(ctx context.Context, conn *v1alpha1.SparkConnect) (*corev1.Pod, error) {
 	logger := ctrl.LoggerFrom(ctx)
 	logger.V(1).Info("Create or update server pod")
 
@@ -332,7 +333,7 @@ func (r *Reconciler) createOrUpdateServerPod(ctx context.Context, conn *v1alpha1
 		return nil
 	})
 	if err != nil {
-		return fmt.Errorf("failed to create or update server pod: %v", err)
+		return nil, fmt.Errorf("failed to create or update server pod: %v", err)
 	}
 
 	// Update SparkConnect status.
@@ -360,7 +361,7 @@ func (r *Reconciler) createOrUpdateServerPod(ctx context.Context, conn *v1alpha1
 	conn.Status.Server.PodName = pod.Name
 	conn.Status.Server.PodIP = pod.Status.PodIP
 
-	return nil
+	return pod, nil
 }
 
 // mutateServerPod mutates the server pod for SparkConnect.
@@ -544,7 +545,7 @@ func newSparkConnectServerReadinessProbe() *corev1.Probe {
 }
 
 // createOrUpdateServerService creates or updates the server service for the SparkConnect resource.
-func (r *Reconciler) createOrUpdateServerService(ctx context.Context, conn *v1alpha1.SparkConnect) error {
+func (r *Reconciler) createOrUpdateServerService(ctx context.Context, conn *v1alpha1.SparkConnect, pod *corev1.Pod) error {
 	logger := ctrl.LoggerFrom(ctx)
 
 	// Use the service specified in the server spec if provided.
@@ -561,6 +562,7 @@ func (r *Reconciler) createOrUpdateServerService(ctx context.Context, conn *v1al
 		if err := r.mutateServerService(ctx, conn, svc); err != nil {
 			return fmt.Errorf("failed to mutate server service: %v", err)
 		}
+		updateDriverTargets(svc, pod)
 		return nil
 	})
 	if err != nil {
@@ -579,39 +581,77 @@ func (r *Reconciler) createOrUpdateServerService(ctx context.Context, conn *v1al
 	return nil
 }
 
+// Use the running Pod's arguments because editing sparkConf does not replace the Pod.
+func updateDriverTargets(svc *corev1.Service, pod *corev1.Pod) {
+	container := util.GetContainerByNameOrFirst(pod.Spec.Containers, common.SparkDriverContainerName)
+	if container == nil {
+		return
+	}
+	for _, driverPort := range driverPorts {
+		var target int32
+		for i := 0; i+1 < len(container.Args); i++ {
+			if container.Args[i] != "--conf" {
+				continue
+			}
+			i++
+			if value, ok := strings.CutPrefix(container.Args[i], driverPort.key+"="); ok {
+				// Older Pods can have duplicate keys. Spark uses the last value.
+				target, _ = parseDriverPort(value)
+			}
+		}
+		if target == 0 {
+			continue
+		}
+		for i := range svc.Spec.Ports {
+			port := &svc.Spec.Ports[i]
+			if port.Name != driverPort.name || port.Port != driverPort.port || port.Protocol != corev1.ProtocolTCP {
+				continue
+			}
+			// Preserve user targets unless the current value is one we set.
+			key := common.LabelAnnotationPrefix + driverPort.name + "-target"
+			if port.TargetPort.Type != intstr.Int || (port.TargetPort.IntVal != port.Port && svc.Annotations[key] != port.TargetPort.String()) {
+				delete(svc.Annotations, key)
+				continue
+			}
+			port.TargetPort = intstr.FromInt32(target)
+			if target == port.Port {
+				delete(svc.Annotations, key)
+			} else {
+				metav1.SetMetaDataAnnotation(&svc.ObjectMeta, key, port.TargetPort.String())
+			}
+		}
+	}
+}
+
 // mutateServerService mutates the server service for the SparkConnect resource.
 func (r *Reconciler) mutateServerService(_ context.Context, conn *v1alpha1.SparkConnect, svc *corev1.Service) error {
 	if svc.CreationTimestamp.IsZero() {
-		svc.Spec.Ports = []corev1.ServicePort{
-			{
-				Name:        "driver-rpc",
-				Port:        7078,
-				TargetPort:  intstr.FromInt(7078),
+		svc.Spec.Ports = nil
+		for _, driverPort := range driverPorts {
+			svc.Spec.Ports = append(svc.Spec.Ports, corev1.ServicePort{
+				Name:        driverPort.name,
+				Port:        driverPort.port,
+				TargetPort:  intstr.FromInt32(driverPort.port),
 				Protocol:    corev1.ProtocolTCP,
 				AppProtocol: ptr.To("tcp"),
-			},
-			{
-				Name:        "blockmanager",
-				Port:        7079,
-				TargetPort:  intstr.FromInt(7079),
-				Protocol:    corev1.ProtocolTCP,
-				AppProtocol: ptr.To("tcp"),
-			},
-			{
+			})
+		}
+		svc.Spec.Ports = append(svc.Spec.Ports,
+			corev1.ServicePort{
 				Name:        "web-ui",
 				Port:        4040,
 				TargetPort:  intstr.FromInt(4040),
 				Protocol:    corev1.ProtocolTCP,
 				AppProtocol: ptr.To("http"),
 			},
-			{
+			corev1.ServicePort{
 				Name:        "spark-connect-server",
 				Port:        sparkConnectServerPort,
 				TargetPort:  intstr.FromInt(sparkConnectServerPort),
 				Protocol:    corev1.ProtocolTCP,
 				AppProtocol: ptr.To("grpc"),
 			},
-		}
+		)
 
 		// Set pod label selector on server service.
 		if svc.Spec.Selector == nil {
