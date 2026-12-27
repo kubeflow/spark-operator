@@ -439,7 +439,9 @@ func (r *Reconciler) mutateServerPod(ctx context.Context, conn *v1alpha1.SparkCo
 		if strings.EqualFold(conn.Spec.SparkConf["spark.ui.enabled"], "false") {
 			uiPort = 0
 		}
-		declareSparkConnectServerPorts(container, grpcPort, uiPort)
+		rpcPort := r.serverPodPort(conn, driverRPCPortKey, sparkConnectDriverRPCPort)
+		blockPort := r.serverPodPort(conn, driverBlockManagerPortKey, sparkConnectBlockManagerPort)
+		declareSparkConnectServerPorts(container, rpcPort, blockPort, uiPort, grpcPort)
 		setDefaultSparkConnectServerProbes(container, portOrDefault(grpcPort, sparkConnectServerPort))
 
 		// Setup environment variables.
@@ -520,13 +522,8 @@ func (r *Reconciler) mutateServerPod(ctx context.Context, conn *v1alpha1.SparkCo
 	return nil
 }
 
-func declareSparkConnectServerPorts(container *corev1.Container, grpcPort, uiPort int32) {
-	for _, port := range []int32{
-		sparkConnectDriverRPCPort,
-		sparkConnectBlockManagerPort,
-		uiPort,
-		grpcPort,
-	} {
+func declareSparkConnectServerPorts(container *corev1.Container, ports ...int32) {
+	for _, port := range ports {
 		if port == 0 {
 			continue
 		}
@@ -655,7 +652,11 @@ func serverPortConfig(container *corev1.Container) map[string]string {
 		}
 		i++
 		key, value, found := strings.Cut(container.Args[i], "=")
-		if found && (key == sparkConnectBindingPortKey || key == common.SparkUIPortKey || key == "spark.ui.enabled") {
+		if !found {
+			continue
+		}
+		switch key {
+		case driverRPCPortKey, driverBlockManagerPortKey, sparkConnectBindingPortKey, common.SparkUIPortKey, "spark.ui.enabled":
 			conf[key] = value
 		}
 	}
@@ -668,9 +669,18 @@ func usesDefaultServerPort(container *corev1.Container, port, previous int32, co
 		return false
 	}
 	if hasTCPPort(container, previous) {
-		// An explicitly configured UI can reuse the old gRPC port. Named template ports remain ambiguous.
-		ui, err := parseServerPort(conf[common.SparkUIPortKey])
-		if port != sparkConnectServerPort || err != nil || ui != previous || strings.EqualFold(conf["spark.ui.enabled"], "false") {
+		// A different listener may reuse the old target. Named template ports remain ambiguous.
+		reused := false
+		for _, key := range []string{driverRPCPortKey, driverBlockManagerPortKey, common.SparkUIPortKey, sparkConnectBindingPortKey} {
+			if key == common.SparkUIPortKey && strings.EqualFold(conf["spark.ui.enabled"], "false") {
+				continue
+			}
+			if listener, err := parseServerPort(conf[key]); err == nil && listener == previous {
+				reused = true
+				break
+			}
+		}
+		if !reused {
 			return false
 		}
 		for _, declared := range container.Ports {
@@ -705,6 +715,10 @@ func updateServerServiceTargetPorts(svc *corev1.Service, pod *corev1.Pod) {
 		port := &svc.Spec.Ports[i]
 		var key string
 		switch {
+		case port.Name == "driver-rpc" && port.Port == sparkConnectDriverRPCPort:
+			key = driverRPCPortKey
+		case port.Name == "blockmanager" && port.Port == sparkConnectBlockManagerPort:
+			key = driverBlockManagerPortKey
 		case port.Name == "spark-connect-server" && port.Port == sparkConnectServerPort:
 			key = sparkConnectBindingPortKey
 		case port.Name == "web-ui" && port.Port == common.DefaultSparkWebUIPort:
@@ -726,6 +740,11 @@ func updateServerServiceTargetPorts(svc *corev1.Service, pod *corev1.Pod) {
 		}
 
 		value, present := conf[key]
+		if key == driverRPCPortKey || key == driverBlockManagerPortKey {
+			if !present || (port.TargetPort.IntVal != port.Port && svc.Annotations[annotation] == "") {
+				continue
+			}
+		}
 		target := port.Port
 		if present {
 			var err error
