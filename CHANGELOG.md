@@ -15,7 +15,7 @@
 - **`spark.dynamicAllocation.enabled=true` via sparkConf only** is now honored when computing the initial executor count for the PodGroup.
 - **Per-component MiB rounding**: heap, overhead, pyspark and off-heap contributions are each floored to whole MiB individually before being summed, matching Spark's own calculation.
 - **`spark.{driver,executor}.minMemoryOverhead` (Spark 4+, SPARK-47208)** are honored. On Spark < 4 these keys are ignored by Spark but honored by the operator, which may over-reserve overhead if the keys are set.
-- **Spark 3.3+ note**: `spark.driver.memoryOverheadFactor` and `spark.executor.memoryOverheadFactor` (SPARK-38194) require Spark 3.3+. On Spark â‰¤ 3.2, Spark ignores them but the operator honors them, which over-reserves the PodGroup. Use `spark.kubernetes.memoryOverheadFactor` or `spec.memoryOverheadFactor` on older Spark.
+- **Spark 3.3+ note**: `spark.driver.memoryOverheadFactor` and `spark.executor.memoryOverheadFactor` (SPARK-38194) require Spark 3.3+. On Spark <= 3.2, Spark ignores these per-role keys but the operator honors them, which may **under-reserve or over-reserve** overhead compared to what Spark requests. Use `spark.kubernetes.memoryOverheadFactor` or `spec.memoryOverheadFactor` on older Spark.
 ## [v2.6.1](https://github.com/kubeflow/spark-operator/tree/v2.6.1) (2026-12-04)
 
 ### Bug Fixes

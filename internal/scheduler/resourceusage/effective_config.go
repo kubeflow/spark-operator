@@ -180,7 +180,9 @@ func effectivePodConfig(
 func lookupMemoryBytes(crd *string, conf map[string]string, key string, unit DefaultUnit) (bytes int64, found bool, err error) {
 	var raw string
 	switch {
-	case crd != nil && *crd != "":
+	case crd != nil:
+		// Pointer presence means the user set the field; treat empty as a parse error
+		// (consistent with how driverConfOption / executorConfOption emits the value).
 		raw = *crd
 	case conf[key] != "":
 		raw = conf[key]
@@ -198,25 +200,21 @@ func lookupMemoryBytes(crd *string, conf map[string]string, key string, unit Def
 // effectivePodConfig for the precedence rules. The factor must be a finite
 // non-negative number; NaN, Inf and negative values return an error.
 func effectiveOverheadFactor(app *v1beta2.SparkApplication, perRoleFactorKey string) (float64, error) {
-	candidates := []struct {
-		name string
-		raw  string
-	}{
-		{perRoleFactorKey, app.Spec.SparkConf[perRoleFactorKey]},
-		{common.SparkKubernetesMemoryOverheadFactor, app.Spec.SparkConf[common.SparkKubernetesMemoryOverheadFactor]},
+	// 1. Per-role sparkConf key (highest priority, empty = absent).
+	if raw := app.Spec.SparkConf[perRoleFactorKey]; strings.TrimSpace(raw) != "" {
+		return parseOverheadFactor(raw, perRoleFactorKey)
 	}
+	// 2. Cluster-wide sparkConf key (empty = absent).
+	if raw := app.Spec.SparkConf[common.SparkKubernetesMemoryOverheadFactor]; strings.TrimSpace(raw) != "" {
+		return parseOverheadFactor(raw, common.SparkKubernetesMemoryOverheadFactor)
+	}
+	// 3. CRD structured field: when the pointer is set it is always parsed, even if
+	// blank. A blank value is a parse error, not a silent fallthrough to the default
+	// (consistent with how memoryOverheadFactorOption emits the value unchanged).
 	if app.Spec.MemoryOverheadFactor != nil {
-		candidates = append(candidates, struct {
-			name string
-			raw  string
-		}{"spec.memoryOverheadFactor", *app.Spec.MemoryOverheadFactor})
+		return parseOverheadFactor(*app.Spec.MemoryOverheadFactor, "spec.memoryOverheadFactor")
 	}
-	for _, candidate := range candidates {
-		if strings.TrimSpace(candidate.raw) == "" {
-			continue
-		}
-		return parseOverheadFactor(candidate.raw, candidate.name)
-	}
+	// 4. Language defaults.
 	if isJVMApp(app.Spec.Type) {
 		return common.DefaultJVMMemoryOverheadFactor, nil
 	}
