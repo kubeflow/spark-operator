@@ -31,14 +31,96 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	"github.com/kubeflow/spark-operator/v2/api/v1alpha1"
 	"github.com/kubeflow/spark-operator/v2/pkg/common"
 )
+
+var _ = Describe("createOrUpdateServerService", func() {
+	var (
+		testScheme *runtime.Scheme
+		conn       *v1alpha1.SparkConnect
+		service    *corev1.Service
+	)
+
+	BeforeEach(func() {
+		testScheme = runtime.NewScheme()
+		Expect(corev1.AddToScheme(testScheme)).To(Succeed())
+		Expect(v1alpha1.AddToScheme(testScheme)).To(Succeed())
+
+		service = &corev1.Service{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:        "test-spark-connect-server",
+				Annotations: map[string]string{"example.com/keep": "true"},
+			},
+			Spec: corev1.ServiceSpec{
+				Type: corev1.ServiceTypeNodePort,
+			},
+		}
+		conn = &v1alpha1.SparkConnect{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      "test-spark-connect",
+				Namespace: "test-namespace",
+				UID:       "test-uid",
+			},
+			Spec: v1alpha1.SparkConnectSpec{
+				SparkVersion: "4.0.0",
+				Server: v1alpha1.ServerSpec{
+					Service: service,
+				},
+			},
+		}
+	})
+
+	It("does not mutate conn.Spec.Server.Service when creating a service", func() {
+		before := service.DeepCopy()
+		fakeClient := fake.NewClientBuilder().WithScheme(testScheme).Build()
+		reconciler := &Reconciler{client: fakeClient, scheme: testScheme}
+
+		Expect(reconciler.createOrUpdateServerService(context.Background(), conn)).To(Succeed())
+		Expect(conn.Spec.Server.Service).To(Equal(before))
+		Expect(conn.Status.Server.ServiceName).To(Equal("test-spark-connect-server"))
+
+		created := &corev1.Service{}
+		Expect(fakeClient.Get(context.Background(), client.ObjectKey{
+			Name:      "test-spark-connect-server",
+			Namespace: conn.Namespace,
+		}, created)).To(Succeed())
+		Expect(created.Spec.Type).To(Equal(corev1.ServiceTypeNodePort))
+		Expect(created.Annotations).To(HaveKeyWithValue("example.com/keep", "true"))
+		Expect(created.OwnerReferences).To(HaveLen(1))
+	})
+
+	It("does not mutate conn.Spec.Server.Service when updating an existing service", func() {
+		existing := &corev1.Service{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      "test-spark-connect-server",
+				Namespace: conn.Namespace,
+				UID:       "existing-svc-uid",
+			},
+			Spec: corev1.ServiceSpec{
+				ClusterIP: "10.0.0.42",
+				Type:      corev1.ServiceTypeClusterIP,
+				Ports: []corev1.ServicePort{
+					{Name: "spark-connect-server", Port: sparkConnectServerPort},
+				},
+			},
+		}
+		before := service.DeepCopy()
+		fakeClient := fake.NewClientBuilder().WithScheme(testScheme).WithObjects(existing).Build()
+		reconciler := &Reconciler{client: fakeClient, scheme: testScheme}
+
+		Expect(reconciler.createOrUpdateServerService(context.Background(), conn)).To(Succeed())
+		Expect(conn.Spec.Server.Service).To(Equal(before))
+		Expect(conn.Status.Server.ServiceName).To(Equal("test-spark-connect-server"))
+	})
+})
 
 var _ = Describe("mutateServerService", func() {
 	var (
