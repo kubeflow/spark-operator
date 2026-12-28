@@ -272,6 +272,7 @@ func setConfigDirEnv(pod *corev1.Pod, name, value string) error {
 			replaced = true
 		}
 	}
+	clear(container.Env[len(env):])
 	if !replaced {
 		env = append(env, replacement)
 	}
