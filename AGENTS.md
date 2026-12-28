@@ -10,7 +10,7 @@
 
 AI agents should:
 
-- Make atomic, minimal, and reversible changes.
+- Make atomic and reversible changes that fit the existing structure of the code (see [Code Structure](#code-structure)).
 - Run the same `make` targets CI runs (see [Commands](#commands)) before proposing commits.
 - NEVER modify CI/CD workflows (`.github/`) or release automation unless explicitly requested.
 - Use `AGENTS.md` and `Makefile` as the source of truth for development commands.
@@ -38,6 +38,22 @@ For additional context see [the Spark Operator docs](https://spark.kubeflow.org/
 Reusable agent skills live in [`.agents/`](.agents/README.md). The `review-pr` skill runs a
 multi-agent review of a pull request or local changes; see the README for setup in Claude Code.
 GitHub Copilot code review follows [`.github/copilot-instructions.md`](.github/copilot-instructions.md).
+
+### Code Structure
+
+- Search the package, its sibling packages and `pkg/util` before adding a function. Extend or reuse existing code instead of adding another copy.
+- Place new code next to the code it belongs with, not at the end of the file or wherever the diff is smallest.
+- Order each non-test file as: constants and variables, then each type followed by its constructor, exported methods and unexported methods, then helper functions.
+- Keep parallel functions (requests and limits, driver and executor, create and update) alike in naming, signature, error handling and comments. When changing one, check the others.
+- Name unit tests after the function they test, keep them in the order those functions are defined, and reuse the test helpers in the package.
+- When a clean change needs a refactor, propose the refactor as a separate PR first instead of working around the existing structure.
+
+### Style Guides
+
+- Follow the [Kubernetes coding conventions](https://www.k8s.dev/docs/guide/coding-convention/). For changes in `api/`, also follow the [Kubernetes API conventions](https://github.com/kubernetes/community/blob/master/contributors/devel/sig-architecture/api-conventions.md).
+- Wrap errors with `%w`, not `%v`.
+- Start log messages with a capital letter and use lowerCamelCase log keys.
+- Use the test framework that the package already uses. Do not mix frameworks in one file.
 
 ### Comments
 
@@ -179,7 +195,8 @@ CI regenerates these files (or, for the chart CRDs, diffs them with `make detect
 **Before making changes**:
 
 1. Read existing code patterns, comments, and tests for alignment
-2. Check which generated files your change affects (see [Generated Files](#generated-files))
+2. Decide where the change belongs (see [Code Structure](#code-structure))
+3. Check which generated files your change affects (see [Generated Files](#generated-files))
 
 **Before proposing changes**, run the same checks as CI (`.github/workflows/`):
 
@@ -200,4 +217,4 @@ CI regenerates these files (or, for the chart CRDs, diffs them with `make detect
 - Use Conventional Commits in titles, e.g. `fix(webhook): ...`, `feat(controller): ...`, `docs: ...`
 - Fill in `.github/PULL_REQUEST_TEMPLATE.md` and include the rationale ("why")
 - Do not push secrets or change git config
-- Scope discipline: only modify files relevant to the task; keep diffs minimal
+- Scope discipline: one logical change per PR, including the edits that keep the surrounding code consistent; leave unrelated cleanup to a separate PR
