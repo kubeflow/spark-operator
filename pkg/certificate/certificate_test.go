@@ -29,6 +29,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/kubeflow/spark-operator/v2/pkg/certificate"
 	"github.com/kubeflow/spark-operator/v2/pkg/common"
@@ -80,11 +81,12 @@ var _ = Describe("Certificate Provider", func() {
 		key := types.NamespacedName{Name: "webhook-bootstrap", Namespace: "default"}
 		cp := certificate.NewProvider(k8sClient, key.Name, key.Namespace, false)
 		Expect(cp.SyncSecret(ctx, key.Name, key.Namespace)).To(Succeed())
+		DeferCleanup(func(ctx SpecContext) {
+			secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: key.Name, Namespace: key.Namespace}}
+			Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, secret))).To(Succeed())
+		})
 		secret := &corev1.Secret{}
 		Expect(k8sClient.Get(ctx, key, secret)).To(Succeed())
-		DeferCleanup(func(ctx SpecContext) {
-			Expect(k8sClient.Delete(ctx, secret)).To(Succeed())
-		})
 		for _, field := range []string{common.CAKeyPem, common.CACertPem, common.ServerKeyPem, common.ServerCertPem} {
 			Expect(secret.Data[field]).NotTo(BeEmpty(), field)
 		}
@@ -188,6 +190,16 @@ var _ = Describe("Certificate Provider", func() {
 				Expect(k8sClient.Get(ctx, key, current)).To(Succeed())
 				Expect(current.Data[field]).NotTo(BeEmpty())
 				Expect(current.Data["extra"]).To(Equal([]byte("keep")))
+
+				restarted := certificate.NewProvider(k8sClient, key.Name, key.Namespace, false)
+				Expect(restarted.SyncSecret(ctx, key.Name, key.Namespace)).To(Succeed())
+				Expect(restarted.CAKey()).To(Equal(current.Data[common.CAKeyPem]))
+				Expect(restarted.CACert()).To(Equal(current.Data[common.CACertPem]))
+				Expect(restarted.ServerKey()).To(Equal(current.Data[common.ServerKeyPem]))
+				Expect(restarted.ServerCert()).To(Equal(current.Data[common.ServerCertPem]))
+				reused := &corev1.Secret{}
+				Expect(k8sClient.Get(ctx, key, reused)).To(Succeed())
+				Expect(reused.ResourceVersion).To(Equal(current.ResourceVersion))
 			},
 			Entry("CA key", common.CAKeyPem),
 			Entry("CA certificate", common.CACertPem),
