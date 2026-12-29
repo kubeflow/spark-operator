@@ -204,7 +204,6 @@ func addVolumes(pod *corev1.Pod, app *v1beta2.SparkApplication) error {
 	return nil
 }
 
-// addMissingVolumes adds the volumes from spec.volumes that a container mounts but the pod does not have.
 func addMissingVolumes(pod *corev1.Pod, app *v1beta2.SparkApplication) error {
 	for _, container := range slices.Concat(pod.Spec.InitContainers, pod.Spec.Containers) {
 		for _, m := range container.VolumeMounts {
