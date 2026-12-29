@@ -1401,6 +1401,19 @@ func (r *Reconciler) validateSparkResourceDeletion(ctx context.Context, app *v1b
 	return true
 }
 
+// maxEventNoteLength is the longest note, in bytes, that the API server accepts in an events.k8s.io/v1 Event.
+const maxEventNoteLength = 1024
+
+// truncateEventNote cuts a note that is too long for an Event, so that the Event is not rejected.
+func truncateEventNote(note string) string {
+	if len(note) <= maxEventNoteLength {
+		return note
+	}
+	const suffix = "..."
+	// ToValidUTF8 drops a character that the cut has split in two.
+	return strings.ToValidUTF8(note[:maxEventNoteLength-len(suffix)], "") + suffix
+}
+
 func (r *Reconciler) recordSparkApplicationEvent(app *v1beta2.SparkApplication) {
 	switch app.Status.AppState.State {
 	case v1beta2.ApplicationStateNew:
@@ -1430,9 +1443,8 @@ func (r *Reconciler) recordSparkApplicationEvent(app *v1beta2.SparkApplication) 
 			corev1.EventTypeWarning,
 			common.EventSparkApplicationSubmissionFailed,
 			"Reconcile",
-			"failed to submit SparkApplication %s: %s",
-			app.Name,
-			app.Status.AppState.ErrorMessage,
+			"%s",
+			truncateEventNote(fmt.Sprintf("failed to submit SparkApplication %s: %s", app.Name, app.Status.AppState.ErrorMessage)),
 		)
 	case v1beta2.ApplicationStateCompleted:
 		r.recorder.Eventf(
@@ -1451,9 +1463,8 @@ func (r *Reconciler) recordSparkApplicationEvent(app *v1beta2.SparkApplication) 
 			corev1.EventTypeWarning,
 			common.EventSparkApplicationFailed,
 			"Reconcile",
-			"SparkApplication %s failed: %s",
-			app.Name,
-			app.Status.AppState.ErrorMessage,
+			"%s",
+			truncateEventNote(fmt.Sprintf("SparkApplication %s failed: %s", app.Name, app.Status.AppState.ErrorMessage)),
 		)
 	case v1beta2.ApplicationStatePendingRerun:
 		r.recorder.Eventf(
@@ -1522,7 +1533,7 @@ func (r *Reconciler) recordExecutorEvent(app *v1beta2.SparkApplication, state v1
 	case v1beta2.ExecutorStateCompleted:
 		r.recorder.Eventf(app, nil, corev1.EventTypeNormal, common.EventSparkExecutorCompleted, "Reconcile", "Executor %s completed", args...)
 	case v1beta2.ExecutorStateFailed:
-		r.recorder.Eventf(app, nil, corev1.EventTypeWarning, common.EventSparkExecutorFailed, "Reconcile", "Executor %s failed with ExitCode: %d, Reason: %s, Pod Message: %s", args...)
+		r.recorder.Eventf(app, nil, corev1.EventTypeWarning, common.EventSparkExecutorFailed, "Reconcile", "%s", truncateEventNote(fmt.Sprintf("Executor %s failed with ExitCode: %d, Reason: %s, Pod Message: %s", args...)))
 	case v1beta2.ExecutorStateUnknown:
 		r.recorder.Eventf(app, nil, corev1.EventTypeWarning, common.EventSparkExecutorUnknown, "Reconcile", "Executor %s in unknown state", args...)
 	}
