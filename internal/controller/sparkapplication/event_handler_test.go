@@ -48,6 +48,23 @@ func TestEventHandlersEnqueueWithoutRateLimiting(t *testing.T) {
 	}
 	newPod := oldPod.DeepCopy()
 	newPod.Status.Phase = corev1.PodSucceeded
+	// A sidecar that is still running keeps the driver pod in the Running phase.
+	runningDriver := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "test-app-driver",
+			Namespace: app.Namespace,
+			Labels: map[string]string{
+				common.LabelSparkAppName: app.Name,
+				common.LabelSparkRole:    common.SparkRoleDriver,
+			},
+		},
+		Status: corev1.PodStatus{
+			Phase:             corev1.PodRunning,
+			ContainerStatuses: []corev1.ContainerStatus{{Name: common.SparkDriverContainerName}},
+		},
+	}
+	terminatedDriver := runningDriver.DeepCopy()
+	terminatedDriver.Status.ContainerStatuses[0].State.Terminated = &corev1.ContainerStateTerminated{ExitCode: 1}
 	podHandler := NewSparkPodEventHandler(nil, nil)
 	appHandler := NewSparkApplicationEventHandler(nil)
 
@@ -60,6 +77,9 @@ func TestEventHandlersEnqueueWithoutRateLimiting(t *testing.T) {
 		}},
 		{"pod update", func(q workqueue.TypedRateLimitingInterface[ctrl.Request]) {
 			podHandler.Update(ctx, event.UpdateEvent{ObjectOld: oldPod, ObjectNew: newPod}, q)
+		}},
+		{"driver container terminated", func(q workqueue.TypedRateLimitingInterface[ctrl.Request]) {
+			podHandler.Update(ctx, event.UpdateEvent{ObjectOld: runningDriver, ObjectNew: terminatedDriver}, q)
 		}},
 		{"pod delete", func(q workqueue.TypedRateLimitingInterface[ctrl.Request]) {
 			podHandler.Delete(ctx, event.DeleteEvent{Object: newPod}, q)
