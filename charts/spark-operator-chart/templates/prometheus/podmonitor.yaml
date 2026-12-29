@@ -34,6 +34,7 @@ spec:
   podMetricsEndpoints:
   - interval: {{ .Values.prometheus.podMonitor.podMetricsEndpoint.interval }}
     port: {{ .Values.prometheus.metrics.portName | quote }}
+    path: {{ .Values.prometheus.metrics.endpoint }}
     scheme: {{ .Values.prometheus.podMonitor.podMetricsEndpoint.scheme }}
   jobLabel: {{ .Values.prometheus.podMonitor.jobLabel }}
   namespaceSelector:

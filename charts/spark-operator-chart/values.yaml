@@ -624,7 +624,7 @@ prometheus:
     labels: {}
     # -- The label to use to retrieve the job name from
     jobLabel: spark-operator-podmonitor
-    # -- Prometheus metrics endpoint properties. `metrics.portName` will be used as a port
+    # -- Prometheus metrics endpoint properties. `prometheus.metrics.portName` is used as the port and `prometheus.metrics.endpoint` as the path.
     podMetricsEndpoint:
       scheme: http
       interval: 5s

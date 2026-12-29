@@ -74,6 +74,7 @@ tests:
         metrics:
           enable: true
           portName: custom-port
+          endpoint: /custom-metrics
         podMonitor:
           create: true
           labels:
@@ -93,6 +94,7 @@ tests:
           path: spec.podMetricsEndpoints[0]
           value:
             port: custom-port
+            path: /custom-metrics
             scheme: https
             interval: 10s
       - equal:
