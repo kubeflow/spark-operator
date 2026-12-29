@@ -46,6 +46,22 @@ tests:
             targetPort: webhook
             name: webhook
 
+  - it: Should preserve a webhook Service name of exactly 63 characters
+    release:
+      name: analytics-platform-production-useast
+    asserts:
+      - equal:
+          path: metadata.name
+          value: analytics-platform-production-useast-spark-operator-webhook-svc
+
+  - it: Should shorten a long webhook Service name and keep its suffix
+    release:
+      name: analytics-platform-production-us-east-1
+    asserts:
+      - matchRegex:
+          path: metadata.name
+          pattern: '^analytics-platform-production-us-east-1-sp-[0-9a-f]{8}-webhook-svc$'
+
   - it: Should create webhook service in the release namespace if `namespaceOverride` is not set
     asserts:
       - equal:
