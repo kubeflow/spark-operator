@@ -458,7 +458,7 @@ var _ = Describe("mutateServerPod", func() {
 			Expect(reconciler.mutateServerService(ctx, conn, svc, replacement)).To(Succeed())
 			Expect(svc.Spec.Ports[3].TargetPort).To(Equal(intstr.FromInt(sparkConnectServerPort)))
 			Expect(svc.Spec.Ports[2].TargetPort).To(Equal(intstr.FromInt32(common.DefaultSparkWebUIPort)))
-			Expect(svc.Annotations).To(Equal(map[string]string{"example.com/keep": "yes"}))
+			Expect(svc.Annotations).To(Equal(map[string]string{"example.com/keep": "yes", serverUITargetAnnotation: "4040"}))
 			stable := svc.DeepCopy()
 			Expect(reconciler.mutateServerService(ctx, conn, svc, replacement)).To(Succeed())
 			Expect(svc).To(Equal(stable))
@@ -487,6 +487,129 @@ var _ = Describe("mutateServerPod", func() {
 			Expect(svc.Spec.Ports[3].TargetPort).To(Equal(intstr.FromInt(sparkConnectServerPort)))
 			Expect(svc.Spec.Ports[2].TargetPort).To(Equal(intstr.FromInt(16002)))
 		})
+
+		It("blocks the managed UI target without removing the Service port", func() {
+			ctx := context.TODO()
+			server := func(conf map[string]string) *corev1.Pod {
+				GinkgoHelper()
+				conn.Spec.SparkConf = conf
+				pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: conn.Namespace}}
+				Expect(reconciler.mutateServerPod(ctx, conn, pod)).To(Succeed())
+				return pod
+			}
+			sync := func(svc *corev1.Service, pod *corev1.Pod) {
+				GinkgoHelper()
+				Expect(reconciler.mutateServerService(ctx, conn, svc, pod)).To(Succeed())
+				svc.CreationTimestamp = metav1.Now()
+				stable := svc.DeepCopy()
+				Expect(reconciler.mutateServerService(ctx, conn, svc, pod)).To(Succeed())
+				Expect(svc).To(Equal(stable))
+			}
+
+			svc := &corev1.Service{ObjectMeta: metav1.ObjectMeta{Namespace: conn.Namespace}}
+			disabled := server(map[string]string{"spark.ui.enabled": "false", sparkConnectBindingPortKey: "4040"})
+			sync(svc, disabled)
+			Expect(svc.Spec.Ports[3].TargetPort).To(Equal(intstr.FromInt(4040)))
+			blocked := svc.Spec.Ports[2].TargetPort
+			Expect(blocked.Type).To(Equal(intstr.String))
+			Expect(blocked.StrVal).NotTo(BeEmpty())
+
+			// A replacement sidecar may declare the previously unused name.
+			disabled.Spec.Containers = append(disabled.Spec.Containers, corev1.Container{
+				Name: "sidecar", Ports: []corev1.ContainerPort{{Name: blocked.StrVal, ContainerPort: 8080}},
+			})
+			sync(svc, disabled)
+			Expect(svc.Spec.Ports[2].TargetPort.Type).To(Equal(intstr.String))
+			Expect(svc.Spec.Ports[2].TargetPort).NotTo(Equal(blocked))
+
+			enabled := server(map[string]string{"spark.ui.enabled": "true", common.SparkUIPortKey: "14040"})
+			mounted := server(nil)
+			driver := &mounted.Spec.Containers[0]
+			driver.VolumeMounts = append(driver.VolumeMounts, corev1.VolumeMount{Name: "defaults", MountPath: "/opt/spark/conf"})
+			for _, ambiguous := range []*corev1.Pod{server(map[string]string{common.SparkUIPortKey: "0"}), mounted} {
+				pending := svc.DeepCopy()
+				oldName := pending.Spec.Ports[2].TargetPort.StrVal
+				ambiguous.Spec.Containers = append(ambiguous.Spec.Containers, corev1.Container{
+					Name: "sidecar", Ports: []corev1.ContainerPort{{Name: oldName, ContainerPort: 8080}},
+				})
+				sync(pending, ambiguous)
+				Expect(pending.Spec.Ports[2].TargetPort.Type).To(Equal(intstr.String))
+				Expect(pending.Spec.Ports[2].TargetPort.StrVal).NotTo(Equal(oldName))
+				sync(pending, enabled)
+				Expect(pending.Spec.Ports[2].TargetPort).To(Equal(intstr.FromInt(14040)))
+			}
+
+			for _, target := range []intstr.IntOrString{intstr.FromInt(18080), intstr.FromString("manual-ui")} {
+				manual := svc.DeepCopy()
+				manual.Spec.Ports[2].TargetPort = target
+				sync(manual, disabled)
+				sync(manual, enabled)
+				Expect(manual.Spec.Ports[2].TargetPort).To(Equal(target))
+			}
+
+			replaced := svc.DeepCopy()
+			manualUI := replaced.Spec.Ports[2]
+			replaced.Spec.Ports = append(replaced.Spec.Ports[:2], replaced.Spec.Ports[3:]...)
+			sync(replaced, disabled)
+			Expect(replaced.Annotations).NotTo(HaveKey(serverUITargetAnnotation))
+			manualUI.TargetPort = intstr.FromInt(4040)
+			replaced.Spec.Ports = append(replaced.Spec.Ports, manualUI)
+			sync(replaced, disabled)
+			sync(replaced, enabled)
+			Expect(replaced.Spec.Ports).To(ContainElement(manualUI))
+
+			sync(svc, enabled)
+			Expect(svc.Spec.Ports[2].TargetPort).To(Equal(intstr.FromInt(14040)))
+			svc.Spec.Type = corev1.ServiceTypeLoadBalancer
+			svc.Spec.Ports = []corev1.ServicePort{svc.Spec.Ports[2]}
+			svc.Spec.Ports[0].NodePort = 32040
+			before := svc.Spec.Ports[0]
+			sync(svc, server(map[string]string{"spark.ui.enabled": "false", sparkConnectBindingPortKey: "14040"}))
+			Expect(svc.Spec.Ports).To(HaveLen(1))
+			Expect(svc.Spec.Ports[0].TargetPort.Type).To(Equal(intstr.String))
+			before.TargetPort = svc.Spec.Ports[0].TargetPort
+			Expect(svc.Spec.Ports[0]).To(Equal(before))
+
+			sync(svc, enabled)
+			sync(svc, server(nil))
+			Expect(svc.Spec.Ports[0].TargetPort).To(Equal(intstr.FromInt(4040)))
+			sync(svc, disabled)
+			Expect(svc.Spec.Ports[0].TargetPort.Type).To(Equal(intstr.String))
+			sync(svc, server(nil))
+			Expect(svc.Spec.Ports[0].TargetPort).To(Equal(intstr.FromInt(4040)))
+		})
+
+		DescribeTable("checks the active SPARK_CONF_DIR before restoring defaults", func(confDir corev1.EnvVar, mount string, ui, grpc int) {
+			ctx := context.TODO()
+			conn.Spec.SparkConf = map[string]string{common.SparkUIPortKey: "14040", sparkConnectBindingPortKey: "16002"}
+			original := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: conn.Namespace}}
+			Expect(reconciler.mutateServerPod(ctx, conn, original)).To(Succeed())
+			svc := &corev1.Service{ObjectMeta: metav1.ObjectMeta{Namespace: conn.Namespace}}
+			Expect(reconciler.mutateServerService(ctx, conn, svc, original)).To(Succeed())
+			svc.CreationTimestamp = metav1.Now()
+
+			conn.Spec.SparkConf = nil
+			replacement := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: conn.Namespace}}
+			Expect(reconciler.mutateServerPod(ctx, conn, replacement)).To(Succeed())
+			driver := &replacement.Spec.Containers[0]
+			confDir.Name = common.EnvSparkConfDir
+			driver.Env = append(driver.Env, confDir)
+			driver.VolumeMounts = append(driver.VolumeMounts, corev1.VolumeMount{Name: "defaults", MountPath: mount})
+			Expect(reconciler.mutateServerService(ctx, conn, svc, replacement)).To(Succeed())
+			Expect(svc.Spec.Ports[2].TargetPort).To(Equal(intstr.FromInt(ui)))
+			Expect(svc.Spec.Ports[3].TargetPort).To(Equal(intstr.FromInt(grpc)))
+			stable := svc.DeepCopy()
+			Expect(reconciler.mutateServerService(ctx, conn, svc, replacement)).To(Succeed())
+			Expect(svc).To(Equal(stable))
+		},
+			Entry("mounted directory", corev1.EnvVar{Value: "/custom/conf/"}, "/custom/conf", 14040, 16002),
+			Entry("mounted defaults file", corev1.EnvVar{Value: "/custom/conf/"}, "/custom/conf/spark-defaults.conf", 14040, 16002),
+			Entry("expanded directory", corev1.EnvVar{Value: "$(ROOT)/conf"}, "/custom/conf", 14040, 16002),
+			Entry("directory from a field", corev1.EnvVar{ValueFrom: &corev1.EnvVarSource{
+				FieldRef: &corev1.ObjectFieldSelector{FieldPath: "metadata.annotations['conf']"},
+			}}, "/custom/conf", 14040, 16002),
+			Entry("unrelated directory", corev1.EnvVar{Value: "/custom/conf/"}, "/custom/config", 4040, 15002),
+		)
 
 		DescribeTable("retains managed targets when replacement ports are ambiguous", func(mountDefaults, declarePorts bool) {
 			ctx := context.TODO()
@@ -641,7 +764,7 @@ var _ = Describe("mutateServerPod", func() {
 			updateServerServiceTargetPorts(svc, defaultPod)
 			Expect(svc.Spec.Ports[0].TargetPort).To(Equal(intstr.FromInt(7078)))
 			Expect(svc.Spec.Ports[1].TargetPort).To(Equal(intstr.FromInt(7079)))
-			Expect(svc.Annotations).To(BeEmpty())
+			Expect(svc.Annotations).To(Equal(map[string]string{serverUITargetAnnotation: "4040"}))
 		})
 
 		It("respects the last driver flag on older pods and preserves custom targets", func() {
