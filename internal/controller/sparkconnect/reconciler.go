@@ -57,6 +57,7 @@ import (
 const (
 	ExecutorPodTemplateFileName = "executor-pod-template.yaml"
 	serverPodReconcileFailed    = "ServerPodReconcileFailed"
+	serverUITargetAnnotation    = common.LabelAnnotationPrefix + "web-ui-target-port"
 
 	sparkConnectServerPort       = 15002
 	sparkConnectDriverRPCPort    = 7078
@@ -721,9 +722,23 @@ func usesDefaultServerPort(container *corev1.Container, port, previous int32, co
 			}
 		}
 	}
+	confDir := ""
+	for _, env := range container.Env {
+		if env.Name != common.EnvSparkConfDir {
+			continue
+		}
+		if env.ValueFrom != nil || strings.Contains(env.Value, "$(") {
+			// The effective directory may be any of the Pod's mounts.
+			if len(container.VolumeMounts) > 0 {
+				return false
+			}
+		} else if env.Value != "" {
+			confDir = path.Clean(env.Value)
+		}
+	}
 	for _, mount := range container.VolumeMounts {
 		dir := path.Clean(mount.MountPath)
-		if path.Base(dir) == "spark-defaults.conf" || dir == common.DefaultSparkConfDir || dir == "/opt/spark/conf" {
+		if dir == confDir || path.Base(dir) == "spark-defaults.conf" || dir == common.DefaultSparkConfDir || dir == "/opt/spark/conf" {
 			return false
 		}
 	}
@@ -732,6 +747,58 @@ func usesDefaultServerPort(container *corev1.Container, port, previous int32, co
 	}
 	probe := container.ReadinessProbe
 	return probe != nil && probe.TCPSocket != nil && probe.TCPSocket.Port == intstr.FromInt32(port)
+}
+
+// An unresolved named target keeps the Service port and its nodePort without routing UI traffic to another listener.
+func disabledUITarget(pod *corev1.Pod) intstr.IntOrString {
+	names := make(map[string]bool)
+	for _, containers := range [][]corev1.Container{pod.Spec.Containers, pod.Spec.InitContainers} {
+		for _, container := range containers {
+			for _, port := range container.Ports {
+				names[port.Name] = true
+			}
+		}
+	}
+	for i := 0; ; i++ {
+		name := "ui-off-" + strconv.Itoa(i)
+		if !names[name] {
+			return intstr.FromString(name)
+		}
+	}
+}
+
+func updateServerUITarget(svc *corev1.Service, pod *corev1.Pod, container *corev1.Container, conf map[string]string) {
+	managed := svc.Annotations[serverUITargetAnnotation]
+	if managed == "" {
+		return
+	}
+	for i := range svc.Spec.Ports {
+		port := &svc.Spec.Ports[i]
+		if port.Name != "web-ui" || port.Port != common.DefaultSparkWebUIPort || (port.Protocol != "" && port.Protocol != corev1.ProtocolTCP) {
+			continue
+		}
+		if managed != port.TargetPort.String() {
+			break
+		}
+		disabled := strings.EqualFold(conf["spark.ui.enabled"], "false")
+		if !disabled {
+			if value, present := conf[common.SparkUIPortKey]; present {
+				if target, err := parseServerPort(value); err == nil && target != 0 {
+					port.TargetPort = intstr.FromInt32(target)
+				}
+			} else if usesDefaultServerPort(container, port.Port, port.TargetPort.IntVal, conf) {
+				port.TargetPort = intstr.FromInt32(port.Port)
+			}
+		}
+		// A replacement Pod can claim the old name before its UI port is known.
+		if disabled || port.TargetPort.Type == intstr.String {
+			port.TargetPort = disabledUITarget(pod)
+		}
+		svc.Annotations[serverUITargetAnnotation] = port.TargetPort.String()
+		return
+	}
+	// A user removed or changed the port. Do not reclaim it on a later reconcile.
+	delete(svc.Annotations, serverUITargetAnnotation)
 }
 
 func updateServerServiceTargetPorts(svc *corev1.Service, pod *corev1.Pod) {
@@ -743,6 +810,7 @@ func updateServerServiceTargetPorts(svc *corev1.Service, pod *corev1.Pod) {
 	if conf == nil {
 		return
 	}
+	updateServerUITarget(svc, pod, container, conf)
 	for i := range svc.Spec.Ports {
 		port := &svc.Spec.Ports[i]
 		var key string
@@ -753,8 +821,6 @@ func updateServerServiceTargetPorts(svc *corev1.Service, pod *corev1.Pod) {
 			key = driverBlockManagerPortKey
 		case port.Name == "spark-connect-server" && port.Port == sparkConnectServerPort:
 			key = sparkConnectBindingPortKey
-		case port.Name == "web-ui" && port.Port == common.DefaultSparkWebUIPort:
-			key = common.SparkUIPortKey
 		default:
 			continue
 		}
@@ -767,10 +833,6 @@ func updateServerServiceTargetPorts(svc *corev1.Service, pod *corev1.Pod) {
 		if svc.Annotations[annotation] != port.TargetPort.String() {
 			delete(svc.Annotations, annotation)
 		}
-		if key == common.SparkUIPortKey && strings.EqualFold(conf["spark.ui.enabled"], "false") {
-			continue
-		}
-
 		value, present := conf[key]
 		if key == driverRPCPortKey || key == driverBlockManagerPortKey {
 			if !present || (port.TargetPort.IntVal != port.Port && svc.Annotations[annotation] == "") {
@@ -833,6 +895,8 @@ func (r *Reconciler) mutateServerService(_ context.Context, conn *v1alpha1.Spark
 				AppProtocol: ptr.To("grpc"),
 			},
 		}
+
+		metav1.SetMetaDataAnnotation(&svc.ObjectMeta, serverUITargetAnnotation, strconv.Itoa(int(common.DefaultSparkWebUIPort)))
 
 		// Set pod label selector on server service.
 		if svc.Spec.Selector == nil {
