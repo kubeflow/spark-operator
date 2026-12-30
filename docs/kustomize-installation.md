@@ -70,8 +70,15 @@ it belongs in each application namespace:
 kubectl apply -k config/spark-monitoring/ -n <app-namespace>
 ```
 
-Spark serves `/metrics/executors/prometheus` by default since Spark 4.0
-(`spark.ui.prometheus.enabled`), and `/metrics/prometheus` with
+Prometheus finds the `PodMonitor` only if its labels and namespace match the
+`podMonitorSelector` and `podMonitorNamespaceSelector` of your `Prometheus`
+resource.  Add the labels it expects in an overlay if needed.  For
+kube-prometheus-stack, see the selector settings in the
+[monitoring guide](website/user-guide/monitoring-with-jmx-and-prometheus.md).
+
+Spark serves `/metrics/executors/prometheus` by default since Spark 4.0; on
+Spark 3.x, set `spark.ui.prometheus.enabled=true`.  It serves
+`/metrics/prometheus` with
 `spark.metrics.conf.*.sink.prometheusServlet.class=org.apache.spark.metrics.sink.PrometheusServlet`
 and `spark.metrics.conf.*.sink.prometheusServlet.path=/metrics/prometheus`.
 Set `spark.metrics.namespace`, for example to `${spark.app.name}`, to keep the

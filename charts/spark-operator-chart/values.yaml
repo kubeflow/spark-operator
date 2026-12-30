@@ -634,8 +634,8 @@ prometheus:
     # -- Specifies whether to create a pod monitor for the Spark driver pods in each namespace of `spark.jobNamespaces`.
     # If `spark.jobNamespaces` includes an empty string, one pod monitor in the release namespace selects drivers in all namespaces.
     # Namespaces matched only by `spark.jobNamespaceSelector` are not covered.
-    # Spark serves `/metrics/executors/prometheus` by default since Spark 4.0 (`spark.ui.prometheus.enabled`), and `/metrics/prometheus`
-    # with `spark.metrics.conf.*.sink.prometheusServlet.class=org.apache.spark.metrics.sink.PrometheusServlet`
+    # Spark serves `/metrics/executors/prometheus` by default since Spark 4.0; on Spark 3.x, set `spark.ui.prometheus.enabled=true`.
+    # It serves `/metrics/prometheus` with `spark.metrics.conf.*.sink.prometheusServlet.class=org.apache.spark.metrics.sink.PrometheusServlet`
     # and `spark.metrics.conf.*.sink.prometheusServlet.path=/metrics/prometheus`.
     # Set `spark.metrics.namespace`, for example to `${spark.app.name}`, to keep the application ID out of driver metric names.
     create: false
