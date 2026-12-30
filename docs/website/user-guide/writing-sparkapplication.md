@@ -57,7 +57,7 @@ spec:
 
 For a cluster-mode application, use Spark classpath settings to load JARs that
 are already available in the driver and executor containers. If both containers
-have the JARs under `/opt/spark-jars`, add these settings:
+have the JARs directly in `/opt/spark-jars`, add these settings:
 
 ```yaml
 spec:
