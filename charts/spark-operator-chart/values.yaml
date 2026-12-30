@@ -629,6 +629,27 @@ prometheus:
       scheme: http
       interval: 5s
 
+  # Prometheus pod monitor for Spark driver pods
+  sparkPodMonitor:
+    # -- Specifies whether to create a pod monitor for the Spark driver pods in each namespace of `spark.jobNamespaces`.
+    # If `spark.jobNamespaces` includes an empty string, one pod monitor in the release namespace selects drivers in all namespaces.
+    # Namespaces matched only by `spark.jobNamespaceSelector` are not covered.
+    # Spark serves `/metrics/executors/prometheus` by default since Spark 4.0 (`spark.ui.prometheus.enabled`), and `/metrics/prometheus`
+    # with `spark.metrics.conf.*.sink.prometheusServlet.class=org.apache.spark.metrics.sink.PrometheusServlet`
+    # and `spark.metrics.conf.*.sink.prometheusServlet.path=/metrics/prometheus`.
+    # Set `spark.metrics.namespace`, for example to `${spark.app.name}`, to keep the application ID out of driver metric names.
+    create: false
+    # -- Pod monitor labels
+    labels: {}
+    # -- Paths to scrape on the `spark-ui` port of the driver pods. Each target gets a `metrics_path` label with its path.
+    paths:
+    - /metrics/prometheus
+    - /metrics/executors/prometheus
+    # -- Prometheus metrics endpoint properties, used for each path.
+    podMetricsEndpoint:
+      scheme: http
+      interval: 5s
+
 certManager:
   # -- Specifies whether to use [cert-manager](https://cert-manager.io) to generate certificate for webhook.
   # `webhook.enable` must be set to `true` to enable cert-manager.
