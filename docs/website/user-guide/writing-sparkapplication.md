@@ -55,6 +55,21 @@ spec:
       - gs://spark-data/data-file-2.txt
 ```
 
+For a cluster-mode application, use Spark classpath settings to load JARs that
+are already available in the driver and executor containers. If both containers
+have the JARs under `/opt/spark-jars`, add these settings:
+
+```yaml
+spec:
+  mode: cluster
+  sparkConf:
+    spark.driver.extraClassPath: "/opt/spark-jars/*"
+    spark.executor.extraClassPath: "/opt/spark-jars/*"
+```
+
+Use a filesystem path inside each container. These settings add matching JARs
+to the JVM classpath. They do not copy or download dependencies.
+
 It's also possible to specify additional jars to obtain from a remote repository by adding maven coordinates to `.spec.deps.packages`. Conflicting transitive dependencies can be addressed by adding to the exclusion list with `.spec.deps.excludePackages`. Additional repositories can be added to the `.spec.deps.repositories` list. These directly translate to the `spark-submit` parameters `--packages`, `--exclude-packages`, and `--repositories`.
 
 NOTE:
