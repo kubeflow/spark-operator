@@ -41,8 +41,9 @@ class SparkV1beta2ApplicationState(BaseModel):
     ApplicationState tells the current state of the application and an error message in case of failures.
     """ # noqa: E501
     error_message: Optional[StrictStr] = Field(default=None, alias="errorMessage")
+    exit_exception: Optional[StrictStr] = Field(default=None, alias="exitException")
     state: StrictStr
-    __properties: ClassVar[List[str]] = ["errorMessage", "state"]
+    __properties: ClassVar[List[str]] = ["errorMessage", "exitException", "state"]
 
     model_config = ConfigDict(
         populate_by_name=True,
@@ -96,6 +97,7 @@ class SparkV1beta2ApplicationState(BaseModel):
 
         _obj = cls.model_validate({
             "errorMessage": obj.get("errorMessage"),
+            "exitException": obj.get("exitException"),
             "state": obj.get("state") if obj.get("state") is not None else ''
         })
         return _obj

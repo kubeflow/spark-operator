@@ -659,4 +659,45 @@ var _ = Describe("Example SparkApplication", func() {
 			checkVolumeAndMount(*driverPod, common.SparkDriverContainerName)
 		})
 	})
+
+	Context("spark-pi-runtime-error", func() {
+		ctx := context.Background()
+		path := filepath.Join("bad_examples", "fail-execution.yaml")
+		app := &v1beta2.SparkApplication{}
+
+		BeforeEach(func() {
+			By("Parsing SparkApplication from file")
+			file, err := os.Open(path)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(file).NotTo(BeNil())
+
+			decoder := yaml.NewYAMLOrJSONDecoder(file, 100)
+			Expect(decoder).NotTo(BeNil())
+			Expect(decoder.Decode(app)).NotTo(HaveOccurred())
+
+			By("Creating SparkApplication")
+			Expect(k8sClient.Create(ctx, app)).To(Succeed())
+		})
+
+		AfterEach(func() {
+			key := types.NamespacedName{Namespace: app.Namespace, Name: app.Name}
+			Expect(k8sClient.Get(ctx, key, app)).To(Succeed())
+
+			By("Deleting SparkApplication")
+			Expect(k8sClient.Delete(ctx, app)).To(Succeed())
+		})
+
+		It("should set exit exception on SparkApplication", func() {
+			By("Waiting for SparkApplication to fail")
+			key := types.NamespacedName{Namespace: app.Namespace, Name: app.Name}
+			apps, polling_err := collectSparkApplicationsUntilTermination(ctx, key)
+			Expect(polling_err).To(HaveOccurred())
+			Expect(apps).NotTo(BeEmpty())
+
+			By("Checking SparkApplication status")
+			finalApp := apps[len(apps)-1]
+			Expect(finalApp.Status.AppState.State).To(Equal(v1beta2.ApplicationStateFailed))
+			Expect(finalApp.Status.AppState.ExitException).To(ContainSubstring("java.lang.IllegalArgumentException"))
+		})
+	})
 })

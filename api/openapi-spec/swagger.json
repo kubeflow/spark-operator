@@ -12715,6 +12715,9 @@
           "errorMessage": {
             "type": "string"
           },
+          "exitException": {
+            "type": "string"
+          },
           "state": {
             "type": "string",
             "default": ""
