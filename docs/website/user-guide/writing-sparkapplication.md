@@ -449,6 +449,8 @@ spec:
       ...
 ```
 
+To mount a volume in a sidecar container, define it in `.spec.volumes` and add it to the container's own `volumeMounts`. The driver or executor container does not have to mount it too.
+
 Note that the mutating admission webhook is needed to use this feature. Please refer to the
 [Getting Started](../getting-started/index.md) on how to enable the mutating admission webhook.
 
@@ -469,6 +471,8 @@ spec:
       image: "init-container1:latest"
       ...
 ```
+
+To mount a volume in an init-container, define it in `.spec.volumes` and add it to the container's own `volumeMounts`. The driver or executor container does not have to mount it too.
 
 Note that the mutating admission webhook is needed to use this feature. Please refer to the
 [Getting Started](../getting-started/index.md) on how to enable the mutating admission webhook.
