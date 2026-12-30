@@ -21,6 +21,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/utils/ptr"
 
@@ -376,6 +377,52 @@ func TestSchedule(t *testing.T) {
 
 			assert.Equal(t, "yunikorn", *tc.app.Spec.Driver.SchedulerName)
 			assert.Equal(t, "yunikorn", *tc.app.Spec.Executor.SchedulerName)
+		})
+	}
+}
+
+func TestScheduleOffHeapMemory(t *testing.T) {
+	// Spark adds whole MiB of off-heap memory to 4096 MiB of heap and 409 MiB of overhead.
+	for _, tc := range []struct {
+		name    string
+		enabled string
+		size    string
+		want    string
+		wantErr bool
+	}{
+		{name: "bytes by default", enabled: "true", size: "419430400", want: "4905Mi"},
+		{name: "explicit unit", enabled: "True", size: " 400m ", want: "4905Mi"},
+		{name: "partial MiB", enabled: "true", size: "419430399b", want: "4904Mi"},
+		{name: "disabled", enabled: " FALSE ", size: "400m", want: "4505Mi"},
+		{name: "one MiB", enabled: "true", size: "1048576", want: "4506Mi"},
+		{name: "below one MiB", enabled: "true", size: "1048575", wantErr: true},
+		{name: "too many MiB", enabled: "true", size: "9223372036854775807", wantErr: true},
+		{name: "invalid size", enabled: "true", size: "1.5g", wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			app := &v1beta2.SparkApplication{}
+			app.Spec.Type = v1beta2.SparkApplicationTypeScala
+			app.Spec.Driver.Memory = ptr.To("512m")
+			app.Spec.Executor.Memory = ptr.To("4g")
+			app.Spec.Executor.Instances = ptr.To[int32](1)
+			app.Spec.SparkConf = map[string]string{
+				"spark.memory.offHeap.enabled": tc.enabled,
+				"spark.memory.offHeap.size":    tc.size,
+			}
+
+			scheduler := &Scheduler{}
+			err := scheduler.Schedule(app)
+			if tc.wantErr {
+				require.Error(t, err)
+				return
+			}
+			require.NoError(t, err)
+			groups := []taskGroup{}
+			annotation := app.Spec.Driver.Annotations[taskGroupsAnnotation]
+			require.NoError(t, json.Unmarshal([]byte(annotation), &groups))
+			require.Len(t, groups, 2)
+			assert.Equal(t, "896Mi", groups[0].MinResource["memory"])
+			assert.Equal(t, tc.want, groups[1].MinResource["memory"])
 		})
 	}
 }
