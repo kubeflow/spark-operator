@@ -35,15 +35,22 @@ spec:
   - interval: {{ .Values.prometheus.podMonitor.podMetricsEndpoint.interval }}
     port: {{ .Values.prometheus.metrics.portName | quote }}
     {{- /*
-    The operator serves the unescaped endpoint, and Prometheus would escape a "%" in the path.
-    "?" and "#" stay in the path, since the operator serves them literally. Prometheus cannot request
-    an encoded slash, and an invalid escape has no unescaped form, so those keep /metrics, which the
-    operator always serves.
+    Like the operator, trim the endpoint and add a leading "/". The operator serves the unescaped
+    endpoint, and Prometheus would escape a "%" in the path. "?" and "#" stay in the path, since the
+    operator serves them literally. Prometheus cannot request an encoded slash, an invalid escape has
+    no unescaped form, and the operator redirects a path with "//", "." or ".." segments, so those
+    keep /metrics, which the operator always serves. So does an empty endpoint.
     */}}
-    {{- $endpoint := .Values.prometheus.metrics.endpoint }}
+    {{- $endpoint := .Values.prometheus.metrics.endpoint | trim }}
     {{- $path := "/metrics" }}
-    {{- if and (regexMatch "^([^%]|%[0-9A-Fa-f]{2})*$" $endpoint) (not (regexMatch "(?i)%2f" $endpoint)) }}
-    {{- $path = (urlParse ($endpoint | replace "?" "%3F" | replace "#" "%23")).path }}
+    {{- if and $endpoint (regexMatch "^([^%]|%[0-9A-Fa-f]{2})*$" $endpoint) (not (regexMatch "(?i)%2f" $endpoint)) }}
+    {{- if not (hasPrefix "/" $endpoint) }}
+    {{- $endpoint = printf "/%s" $endpoint }}
+    {{- end }}
+    {{- $unescaped := (urlParse ($endpoint | replace "?" "%3F" | replace "#" "%23")).path }}
+    {{- if not (regexMatch "//|/[.][.]?(/|$)" $unescaped) }}
+    {{- $path = $unescaped }}
+    {{- end }}
     {{- end }}
     path: {{ $path | quote }}
     scheme: {{ .Values.prometheus.podMonitor.podMetricsEndpoint.scheme }}

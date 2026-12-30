@@ -181,6 +181,70 @@ tests:
           path: spec.podMetricsEndpoints[0].path
           value: /metrics
 
+  - it: Should trim the endpoint and add a leading slash
+    capabilities:
+      apiVersions:
+        - monitoring.coreos.com/v1/PodMonitor
+    set:
+      prometheus:
+        metrics:
+          enable: true
+          endpoint: " custom-metrics "
+        podMonitor:
+          create: true
+    asserts:
+      - equal:
+          path: spec.podMetricsEndpoints[0].path
+          value: /custom-metrics
+
+  - it: Should use `/metrics` as the path if the endpoint is empty
+    capabilities:
+      apiVersions:
+        - monitoring.coreos.com/v1/PodMonitor
+    set:
+      prometheus:
+        metrics:
+          enable: true
+          endpoint: ""
+        podMonitor:
+          create: true
+    asserts:
+      - equal:
+          path: spec.podMetricsEndpoints[0].path
+          value: /metrics
+
+  - it: Should use `/metrics` as the path if the endpoint contains a `.` or `..` segment
+    capabilities:
+      apiVersions:
+        - monitoring.coreos.com/v1/PodMonitor
+    set:
+      prometheus:
+        metrics:
+          enable: true
+          endpoint: /custom/%2e/metrics
+        podMonitor:
+          create: true
+    asserts:
+      - equal:
+          path: spec.podMetricsEndpoints[0].path
+          value: /metrics
+
+  - it: Should use `/metrics` as the path if the endpoint contains `//`
+    capabilities:
+      apiVersions:
+        - monitoring.coreos.com/v1/PodMonitor
+    set:
+      prometheus:
+        metrics:
+          enable: true
+          endpoint: /custom//metrics
+        podMonitor:
+          create: true
+    asserts:
+      - equal:
+          path: spec.podMetricsEndpoints[0].path
+          value: /metrics
+
   - it: Should create pod monitor in the release namespace if `namespaceOverride` is not set
     capabilities:
       apiVersions:
