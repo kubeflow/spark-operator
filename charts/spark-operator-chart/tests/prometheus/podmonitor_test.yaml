@@ -101,7 +101,7 @@ tests:
           path: spec.jobLabel
           value: custom-job-label
 
-  - it: Should use the unescaped endpoint as the path
+  - it: Should keep unreserved characters and slashes in the path
     capabilities:
       apiVersions:
         - monitoring.coreos.com/v1/PodMonitor
@@ -109,77 +109,13 @@ tests:
       prometheus:
         metrics:
           enable: true
-          endpoint: /custom%2Dmetrics
+          endpoint: /custom.metrics_v1~x-y/z
         podMonitor:
           create: true
     asserts:
       - equal:
           path: spec.podMetricsEndpoints[0].path
-          value: /custom-metrics
-
-  - it: Should quote the path
-    capabilities:
-      apiVersions:
-        - monitoring.coreos.com/v1/PodMonitor
-    set:
-      prometheus:
-        metrics:
-          enable: true
-          endpoint: /custom%3A%20metrics
-        podMonitor:
-          create: true
-    asserts:
-      - equal:
-          path: spec.podMetricsEndpoints[0].path
-          value: "/custom: metrics"
-
-  - it: Should keep `?` and `#` in the path
-    capabilities:
-      apiVersions:
-        - monitoring.coreos.com/v1/PodMonitor
-    set:
-      prometheus:
-        metrics:
-          enable: true
-          endpoint: /custom?x=1#y
-        podMonitor:
-          create: true
-    asserts:
-      - equal:
-          path: spec.podMetricsEndpoints[0].path
-          value: /custom?x=1#y
-
-  - it: Should use `/metrics` as the path if the endpoint contains an encoded slash
-    capabilities:
-      apiVersions:
-        - monitoring.coreos.com/v1/PodMonitor
-    set:
-      prometheus:
-        metrics:
-          enable: true
-          endpoint: /custom%2Fmetrics
-        podMonitor:
-          create: true
-    asserts:
-      - equal:
-          path: spec.podMetricsEndpoints[0].path
-          value: /metrics
-
-  - it: Should use `/metrics` as the path if the endpoint contains an invalid escape
-    capabilities:
-      apiVersions:
-        - monitoring.coreos.com/v1/PodMonitor
-    set:
-      prometheus:
-        metrics:
-          enable: true
-          endpoint: /custom%zzmetrics
-        podMonitor:
-          create: true
-    asserts:
-      - equal:
-          path: spec.podMetricsEndpoints[0].path
-          value: /metrics
+          value: /custom.metrics_v1~x-y/z
 
   - it: Should trim the endpoint and add a leading slash
     capabilities:
@@ -213,6 +149,54 @@ tests:
           path: spec.podMetricsEndpoints[0].path
           value: /metrics
 
+  - it: Should use `/metrics` as the path if the endpoint contains a percent-escape
+    capabilities:
+      apiVersions:
+        - monitoring.coreos.com/v1/PodMonitor
+    set:
+      prometheus:
+        metrics:
+          enable: true
+          endpoint: /custom%FFmetrics
+        podMonitor:
+          create: true
+    asserts:
+      - equal:
+          path: spec.podMetricsEndpoints[0].path
+          value: /metrics
+
+  - it: Should use `/metrics` as the path if the endpoint contains `?` or `#`
+    capabilities:
+      apiVersions:
+        - monitoring.coreos.com/v1/PodMonitor
+    set:
+      prometheus:
+        metrics:
+          enable: true
+          endpoint: /custom?x=1#y
+        podMonitor:
+          create: true
+    asserts:
+      - equal:
+          path: spec.podMetricsEndpoints[0].path
+          value: /metrics
+
+  - it: Should use `/metrics` as the path if the endpoint is a mux pattern
+    capabilities:
+      apiVersions:
+        - monitoring.coreos.com/v1/PodMonitor
+    set:
+      prometheus:
+        metrics:
+          enable: true
+          endpoint: "/custom/{$}"
+        podMonitor:
+          create: true
+    asserts:
+      - equal:
+          path: spec.podMetricsEndpoints[0].path
+          value: /metrics
+
   - it: Should use `/metrics` as the path if the endpoint contains a `.` or `..` segment
     capabilities:
       apiVersions:
@@ -221,7 +205,7 @@ tests:
       prometheus:
         metrics:
           enable: true
-          endpoint: /custom/%2e/metrics
+          endpoint: /custom/../metrics
         podMonitor:
           create: true
     asserts:
@@ -237,7 +221,7 @@ tests:
       prometheus:
         metrics:
           enable: true
-          endpoint: /custom//metrics
+          endpoint: //custom/custom-metrics
         podMonitor:
           create: true
     asserts:
