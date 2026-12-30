@@ -101,6 +101,22 @@ tests:
           path: spec.jobLabel
           value: custom-job-label
 
+  - it: Should use the unescaped endpoint as the path
+    capabilities:
+      apiVersions:
+        - monitoring.coreos.com/v1/PodMonitor
+    set:
+      prometheus:
+        metrics:
+          enable: true
+          endpoint: /custom%2Dmetrics
+        podMonitor:
+          create: true
+    asserts:
+      - equal:
+          path: spec.podMetricsEndpoints[0].path
+          value: /custom-metrics
+
   - it: Should create pod monitor in the release namespace if `namespaceOverride` is not set
     capabilities:
       apiVersions:

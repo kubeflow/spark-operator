@@ -34,7 +34,8 @@ spec:
   podMetricsEndpoints:
   - interval: {{ .Values.prometheus.podMonitor.podMetricsEndpoint.interval }}
     port: {{ .Values.prometheus.metrics.portName | quote }}
-    path: {{ .Values.prometheus.metrics.endpoint }}
+    {{- /* The operator serves the unescaped endpoint, and Prometheus would escape a "%" in the path. */}}
+    path: {{ (urlParse .Values.prometheus.metrics.endpoint).path }}
     scheme: {{ .Values.prometheus.podMonitor.podMetricsEndpoint.scheme }}
   jobLabel: {{ .Values.prometheus.podMonitor.jobLabel }}
   namespaceSelector:
