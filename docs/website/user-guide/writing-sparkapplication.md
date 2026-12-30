@@ -332,6 +332,42 @@ spec:
 
 Note that the mutating admission webhook is needed to use this feature. Please refer to the [Getting Started](../getting-started/index.md) on how to enable the mutating admission webhook.
 
+### Using raw block devices
+
+For Spark 3.0 or later, set `volumeDevices` on a container in the driver or executor pod template.
+Use the name of a volume in `.spec.volumes` or define the volume in the template itself.
+If both define the same name, the template takes precedence.
+
+This example requests a separate [generic ephemeral volume](https://kubernetes.io/docs/concepts/storage/ephemeral-volumes/#generic-ephemeral-volumes)
+for each executor pod. Replace `block-storage` with a storage class that can provision raw block volumes.
+Kubernetes deletes the claim when it deletes the pod.
+
+```yaml
+spec:
+  volumes:
+    - name: scratch
+      ephemeral:
+        volumeClaimTemplate:
+          spec:
+            storageClassName: block-storage
+            accessModes: [ReadWriteOnce]
+            volumeMode: Block
+            resources:
+              requests:
+                storage: 20Gi
+  executor:
+    template:
+      spec:
+        containers:
+          - name: spark-kubernetes-executor
+            volumeDevices:
+              - name: scratch
+                devicePath: /dev/scratch
+```
+
+To use an existing block claim, replace `ephemeral` and its contents with
+`persistentVolumeClaim: {claimName: my-block-pvc}`. Each pod using that template will reference the same claim.
+
 ## Using Secrets As Environment Variables
 
 **Note: `envSecretKeyRefs` is deprecated and will be removed in a future API version.**
