@@ -152,6 +152,60 @@ var _ = Describe("ScheduledSparkApplication Controller", func() {
 			Expect(app.Status.NextRun.Time).NotTo(BeTemporally("==", initialNextRun.Time))
 		})
 
+		DescribeTable("should fail validation when cron cannot find a next run",
+			func(due bool, year, nextLeapYear int) {
+				now := time.Date(year, time.March, 1, 12, 0, 0, 0, time.UTC)
+				fakeClock := testingclock.NewFakeClock(now)
+				reconciler := NewReconciler(k8sClient.Scheme(), k8sClient, nil, fakeClock, Options{})
+				req := reconcile.Request{NamespacedName: typeNamespacedName}
+				DeferCleanup(func() {
+					Expect(k8sClient.DeleteAllOf(ctx, &v1beta2.SparkApplication{}, client.InNamespace(req.Namespace),
+						client.MatchingLabels{common.LabelScheduledSparkAppName: req.Name})).To(Succeed())
+				})
+
+				if due {
+					By("Letting the original schedule become due")
+					result, err := reconciler.Reconcile(ctx, req)
+					Expect(err).NotTo(HaveOccurred())
+					Expect(result.RequeueAfter).To(Equal(time.Minute))
+					fakeClock.Step(result.RequeueAfter)
+				}
+
+				app := &v1beta2.ScheduledSparkApplication{}
+				Expect(k8sClient.Get(ctx, typeNamespacedName, app)).To(Succeed())
+				previousNextRun := app.Status.NextRun
+				app.Spec.Schedule = "0 0 31 2 *"
+				app.Spec.TimeZone = "UTC"
+				Expect(k8sClient.Update(ctx, app)).To(Succeed())
+
+				result, err := reconciler.Reconcile(ctx, req)
+				Expect(err).NotTo(HaveOccurred())
+				runs, err := reconciler.listSparkApplications(app)
+				Expect(err).NotTo(HaveOccurred())
+				Expect(runs).To(BeEmpty())
+				Expect(result).To(BeZero())
+				Expect(k8sClient.Get(ctx, typeNamespacedName, app)).To(Succeed())
+				Expect(app.Status.ScheduleState).To(Equal(v1beta2.ScheduleStateFailedValidation))
+				Expect(app.Status.Reason).To(ContainSubstring("0 0 31 2 *"))
+				Expect(app.Status.NextRun).To(Equal(previousNextRun))
+
+				By("Correcting the date to February 29")
+				app.Spec.Schedule = "0 0 29 2 *"
+				Expect(k8sClient.Update(ctx, app)).To(Succeed())
+				result, err = reconciler.Reconcile(ctx, req)
+				Expect(err).NotTo(HaveOccurred())
+				next := time.Date(nextLeapYear, time.February, 29, 0, 0, 0, 0, time.UTC)
+				Expect(result.RequeueAfter).To(Equal(next.Sub(fakeClock.Now())))
+				Expect(k8sClient.Get(ctx, typeNamespacedName, app)).To(Succeed())
+				Expect(app.Status.ScheduleState).To(Equal(v1beta2.ScheduleStateScheduled))
+				Expect(app.Status.Reason).To(BeEmpty())
+				Expect(app.Status.NextRun.Time).To(BeTemporally("==", next))
+			},
+			Entry("on a new schedule", false, 2026, 2028),
+			Entry("when the previous schedule is due", true, 2026, 2028),
+			Entry("and recover across a non-leap century", false, 2096, 2104),
+		)
+
 		It("should not panic or create duplicate runs when a history limit is negative", func() {
 			t0 := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
 			fakeClock := testingclock.NewFakeClock(t0)
