@@ -18,19 +18,23 @@ package sparkapplication
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/tools/events"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	"github.com/kubeflow/spark-operator/v2/api/v1beta2"
 )
@@ -131,6 +135,60 @@ func TestReconcileFailingSparkApplication_Events(t *testing.T) {
 			assert.Equal(t, tt.wantState, state)
 			assert.Empty(t, rec.Events)
 		})
+	}
+}
+
+// A terminal event is recorded only after the status update has succeeded.
+func TestReconcileTerminalEvents_StatusUpdateFails(t *testing.T) {
+	conflict := apierrors.NewConflict(schema.GroupResource{Resource: "sparkapplications"}, "spark-pi", errors.New("changed"))
+	transitions := []struct {
+		from, to v1beta2.ApplicationStateType
+	}{
+		{v1beta2.ApplicationStateSucceeding, v1beta2.ApplicationStateCompleted},
+		{v1beta2.ApplicationStateFailing, v1beta2.ApplicationStateFailed},
+	}
+	failures := []struct {
+		name       string
+		err        error
+		wantErr    bool
+		wantEvents int
+	}{
+		{"conflict, then success", conflict, false, 1},
+		{"other error", errors.New("boom"), true, 0},
+	}
+	for _, tr := range transitions {
+		for _, f := range failures {
+			t.Run(string(tr.to)+"/"+f.name, func(t *testing.T) {
+				app := newEventTestApp(tr.from)
+				app.Spec.RestartPolicy.Type = v1beta2.RestartPolicyNever
+				scheme := runtime.NewScheme()
+				require.NoError(t, v1beta2.AddToScheme(scheme))
+
+				rec := events.NewFakeRecorder(5)
+				updates := 0
+				c := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(app).WithObjects(app).
+					WithInterceptorFuncs(interceptor.Funcs{
+						SubResourceUpdate: func(ctx context.Context, c client.Client, sub string, obj client.Object, opts ...client.SubResourceUpdateOption) error {
+							updates++
+							assert.Empty(t, rec.Events, "event recorded before the status update")
+							if updates == 1 {
+								return f.err
+							}
+							return c.SubResource(sub).Update(ctx, obj, opts...)
+						},
+					}).Build()
+
+				r := &Reconciler{client: c, recorder: rec}
+				_, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(app)})
+				if f.wantErr {
+					require.ErrorIs(t, err, f.err)
+				} else {
+					require.NoError(t, err)
+					assert.Equal(t, 2, updates)
+				}
+				assert.Len(t, rec.Events, f.wantEvents)
+			})
+		}
 	}
 }
 
