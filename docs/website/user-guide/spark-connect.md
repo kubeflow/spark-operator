@@ -158,9 +158,9 @@ container starts:
   `$(VAR_NAME)`. Escaped references are never expanded, whether or not the
   variable exists.
 
-The server container defines `POD_IP` and `SPARK_NO_DAEMONIZE`, along with any
-variables set in `.spec.server.template`. Escape a value that must reach Spark
-with one of these references intact:
+The server container defines `POD_IP`, along with any variables set in
+`.spec.server.template`. Escape a value that must reach Spark with one of these
+references intact:
 
 ```yaml
 spec:
@@ -302,7 +302,7 @@ If the resource does not reach `Ready`:
    Spark configuration errors.
 3. Confirm that the server pod's service account can create executor pods and
    the Kubernetes resources required by Spark.
-4. Verify that the image contains `${SPARK_HOME}/sbin/start-connect-server.sh`.
+4. Verify that the image contains `${SPARK_HOME}/bin/spark-submit`.
 5. Confirm that the service has an endpoint and that port `15002` is reachable
    from the client.
 6. Use compatible Spark versions on the client and server.
@@ -320,3 +320,12 @@ kubectl delete sparkconnect spark-connect
 
 Kubernetes garbage collection removes the server pod, service, and other
 resources owned by the `SparkConnect` object.
+
+The operator starts the server by `exec`ing `spark-submit`, so the Spark Connect
+JVM runs as PID 1 and receives the `SIGTERM` that Kubernetes sends when the pod
+is deleted. The JVM runs its shutdown hooks, which stop the executors and flush
+event logs, within the pod's `terminationGracePeriodSeconds` (30 seconds by
+default). Set a longer grace period in `.spec.server.template` if the server
+needs more time. A `lifecycle.preStop` hook defined on the server container in
+the template runs before `SIGTERM` is sent and does not replace this graceful
+shutdown.

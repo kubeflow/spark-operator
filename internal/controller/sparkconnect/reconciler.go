@@ -59,16 +59,30 @@ const (
 	// shell diagnostics are attributed to a meaningful name.
 	sparkConnectServerProcessName = "spark-connect-server"
 
+	// sparkConnectServerClass is the main class of the Spark Connect server, stable since Spark 3.4.
+	sparkConnectServerClass = "org.apache.spark.sql.connect.service.SparkConnectServer"
+
 	// sparkConnectServerEntrypointScript starts the Spark Connect server with the
 	// arguments it receives. It contains no user-supplied data: POD_IP is read from
 	// the downward API and wrapped in brackets when it is an IPv6 address, and the
 	// generated options are forwarded verbatim through "$@".
+	//
+	// spark-submit is exec'd directly instead of through start-connect-server.sh.
+	// In foreground mode spark-daemon.sh keeps a shell as PID 1 that drops SIGTERM,
+	// so the JVM was SIGKILLed at the end of the grace period; spark-submit,
+	// spark-class and java all exec, so the JVM is PID 1 and shuts down on SIGTERM
+	// itself. SPARK_CONNECT_MODE=0 mirrors start-connect-server.sh, because Spark
+	// Connect distributions default spark-submit to Connect client mode otherwise.
 	sparkConnectServerEntrypointScript = `host="${POD_IP}"
 case "${host}" in
 \[*) ;;
 *:*) host="[${host}]" ;;
 esac
-exec "${SPARK_HOME}/sbin/start-connect-server.sh" "$@" --conf "spark.driver.host=${host}"
+export SPARK_CONNECT_MODE=0
+exec "${SPARK_HOME}/bin/spark-submit" \
+  --class ` + sparkConnectServerClass + ` \
+  --name "Spark Connect server" \
+  "$@" --conf "spark.driver.host=${host}"
 `
 )
 
@@ -417,10 +431,10 @@ func (r *Reconciler) mutateServerPod(ctx context.Context, conn *v1alpha1.SparkCo
 			container.Image = *conn.Spec.Image
 		}
 
-		// Setup entrypoint. The server script is invoked through a fixed shell
-		// prelude that only resolves SPARK_HOME and the driver host from the
-		// environment; every generated option is passed as its own argument via
-		// "$@", so no user-supplied value is subject to shell interpretation.
+		// Setup entrypoint. spark-submit is exec'd through a fixed shell prelude
+		// that only resolves SPARK_HOME and the driver host from the environment;
+		// every generated option is passed as its own argument via "$@", so no
+		// user-supplied value is subject to shell interpretation.
 		container.Command = []string{"bash", "-c", sparkConnectServerEntrypointScript, sparkConnectServerProcessName}
 		args, err := buildStartConnectServerArgs(conn)
 		if err != nil {
@@ -440,10 +454,6 @@ func (r *Reconciler) mutateServerPod(ctx context.Context, conn *v1alpha1.SparkCo
 					},
 				},
 			},
-			corev1.EnvVar{
-				Name:  common.EnvSparkNoDaemonize,
-				Value: "true",
-			},
 		)
 
 		// Setup volumes and volumeMounts.
@@ -456,18 +466,6 @@ func (r *Reconciler) mutateServerPod(ctx context.Context, conn *v1alpha1.SparkCo
 				ReadOnly:  true,
 			},
 		)
-
-		container.Lifecycle = &corev1.Lifecycle{
-			PreStop: &corev1.LifecycleHandler{
-				Exec: &corev1.ExecAction{
-					Command: []string{
-						"bash",
-						"-c",
-						"${SPARK_HOME}/sbin/stop-connect-server.sh",
-					},
-				},
-			},
-		}
 
 		pod.Spec.Volumes = append(
 			pod.Spec.Volumes,
