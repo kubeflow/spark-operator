@@ -58,6 +58,26 @@ namespace, not in the operator namespace:
 kubectl apply -k config/spark-rbac/ -n <app-namespace>
 ```
 
+### Spark Driver Monitoring (config/spark-monitoring)
+
+`config/spark-monitoring/` is not included in `config/default` either.  It
+creates a `PodMonitor` that tells the Prometheus Operator to scrape the Spark
+driver pods launched by the operator, at `/metrics/prometheus` and
+`/metrics/executors/prometheus` on their `spark-ui` port.  Like the Spark RBAC,
+it belongs in each application namespace:
+
+```bash
+kubectl apply -k config/spark-monitoring/ -n <app-namespace>
+```
+
+Spark serves `/metrics/executors/prometheus` by default since Spark 4.0
+(`spark.ui.prometheus.enabled`), and `/metrics/prometheus` with
+`spark.metrics.conf.*.sink.prometheusServlet.class=org.apache.spark.metrics.sink.PrometheusServlet`
+and `spark.metrics.conf.*.sink.prometheusServlet.path=/metrics/prometheus`.
+Set `spark.metrics.namespace`, for example to `${spark.app.name}`, to keep the
+application ID out of driver metric names.  Each target gets a `metrics_path`
+label with its path.
+
 ## Quick Start
 
 Clone and install the operator:
@@ -127,7 +147,8 @@ The controller and webhook Deployments already carry the Prometheus
 annotations (`prometheus.io/scrape`, `prometheus.io/port`,
 `prometheus.io/path`), so basic annotation-based scraping works without this
 resource.  The `PodMonitor` is for clusters using the Prometheus Operator's
-CRD-based service discovery.
+CRD-based service discovery.  To scrape the Spark driver pods too, see Spark
+Driver Monitoring (config/spark-monitoring) above.
 
 ### Public ConfigMap (config/public)
 
