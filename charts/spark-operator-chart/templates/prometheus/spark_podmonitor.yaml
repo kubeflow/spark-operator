@@ -16,7 +16,7 @@ limitations under the License.
 
 {{- if .Values.prometheus.sparkPodMonitor.create }}
 {{- if not (.Capabilities.APIVersions.Has "monitoring.coreos.com/v1/PodMonitor") }}
-{{- fail "The cluster does not support the required API version `monitoring.coreos.com/v1` for `PodMonitor`." }}
+{{- fail "The cluster does not support the required API version `monitoring.coreos.com/v1` for `PodMonitor`. Install the Prometheus Operator `PodMonitor` CRD, or set `prometheus.sparkPodMonitor.create` to false." }}
 {{- end }}
 {{- $jobNamespaces := .Values.spark.jobNamespaces | default list }}
 {{- $allNamespaces := has "" $jobNamespaces }}
@@ -48,7 +48,7 @@ spec:
   podMetricsEndpoints:
   {{- range $path := $.Values.prometheus.sparkPodMonitor.paths }}
   - port: spark-ui
-    path: {{ $path }}
+    path: {{ $path | quote }}
     scheme: {{ $.Values.prometheus.sparkPodMonitor.podMetricsEndpoint.scheme }}
     interval: {{ $.Values.prometheus.sparkPodMonitor.podMetricsEndpoint.interval }}
     relabelings:

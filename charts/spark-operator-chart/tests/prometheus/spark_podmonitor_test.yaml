@@ -34,7 +34,7 @@ tests:
           create: true
     asserts:
       - failedTemplate:
-          errorMessage: "The cluster does not support the required API version `monitoring.coreos.com/v1` for `PodMonitor`."
+          errorMessage: "The cluster does not support the required API version `monitoring.coreos.com/v1` for `PodMonitor`. Install the Prometheus Operator `PodMonitor` CRD, or set `prometheus.sparkPodMonitor.create` to false."
 
   - it: Should create the Spark driver pod monitor in namespace `default` by default
     capabilities:
