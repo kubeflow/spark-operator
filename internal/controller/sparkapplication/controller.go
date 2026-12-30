@@ -1533,6 +1533,7 @@ func (r *Reconciler) resetSparkApplicationStatus(app *v1beta2.SparkApplication) 
 	switch status.AppState.State {
 	case v1beta2.ApplicationStateSucceeding, v1beta2.ApplicationStateFailing:
 		status.SparkApplicationID = ""
+		status.SubmissionAttempts = 0
 		status.TerminationTime = metav1.Time{}
 		status.AppState.ErrorMessage = ""
 		status.DriverInfo = v1beta2.DriverInfo{}

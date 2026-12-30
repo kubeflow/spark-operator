@@ -50,3 +50,39 @@ func TestObserveExecutionTimeSecondsWithoutObserver(t *testing.T) {
 	assert.NotPanics(t, func() { m.observeSuccessExecutionTimeSeconds(app) })
 	assert.NotPanics(t, func() { m.observeFailureExecutionTimeSeconds(app) })
 }
+
+func TestObserveSubmitLatencySecondsOnlyForFirstSubmission(t *testing.T) {
+	tests := []struct {
+		name               string
+		submissionAttempts int32
+		executionAttempts  int32
+		observed           bool
+	}{
+		{name: "first submission", submissionAttempts: 1, executionAttempts: 1, observed: true},
+		{name: "submission retry", submissionAttempts: 2, executionAttempts: 1, observed: false},
+		{name: "rerun", submissionAttempts: 1, executionAttempts: 2, observed: false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			m := NewSparkApplicationMetrics("", nil, []float64{1}, []float64{1})
+			registry := prometheus.NewRegistry()
+			registry.MustRegister(m.submitLatencySeconds, m.submitLatencySecondsHistogram)
+
+			m.observeSubmitLatencySeconds(&v1beta2.SparkApplication{
+				Status: v1beta2.SparkApplicationStatus{
+					SubmissionAttempts: tt.submissionAttempts,
+					ExecutionAttempts:  tt.executionAttempts,
+				},
+			})
+
+			families, err := registry.Gather()
+			assert.NoError(t, err)
+			if tt.observed {
+				assert.Len(t, families, 2)
+			} else {
+				assert.Empty(t, families)
+			}
+		})
+	}
+}
