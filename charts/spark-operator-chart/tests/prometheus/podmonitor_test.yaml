@@ -117,6 +117,70 @@ tests:
           path: spec.podMetricsEndpoints[0].path
           value: /custom-metrics
 
+  - it: Should quote the path
+    capabilities:
+      apiVersions:
+        - monitoring.coreos.com/v1/PodMonitor
+    set:
+      prometheus:
+        metrics:
+          enable: true
+          endpoint: /custom%3A%20metrics
+        podMonitor:
+          create: true
+    asserts:
+      - equal:
+          path: spec.podMetricsEndpoints[0].path
+          value: "/custom: metrics"
+
+  - it: Should keep `?` and `#` in the path
+    capabilities:
+      apiVersions:
+        - monitoring.coreos.com/v1/PodMonitor
+    set:
+      prometheus:
+        metrics:
+          enable: true
+          endpoint: /custom?x=1#y
+        podMonitor:
+          create: true
+    asserts:
+      - equal:
+          path: spec.podMetricsEndpoints[0].path
+          value: /custom?x=1#y
+
+  - it: Should use `/metrics` as the path if the endpoint contains an encoded slash
+    capabilities:
+      apiVersions:
+        - monitoring.coreos.com/v1/PodMonitor
+    set:
+      prometheus:
+        metrics:
+          enable: true
+          endpoint: /custom%2Fmetrics
+        podMonitor:
+          create: true
+    asserts:
+      - equal:
+          path: spec.podMetricsEndpoints[0].path
+          value: /metrics
+
+  - it: Should use `/metrics` as the path if the endpoint contains an invalid escape
+    capabilities:
+      apiVersions:
+        - monitoring.coreos.com/v1/PodMonitor
+    set:
+      prometheus:
+        metrics:
+          enable: true
+          endpoint: /custom%zzmetrics
+        podMonitor:
+          create: true
+    asserts:
+      - equal:
+          path: spec.podMetricsEndpoints[0].path
+          value: /metrics
+
   - it: Should create pod monitor in the release namespace if `namespaceOverride` is not set
     capabilities:
       apiVersions:
