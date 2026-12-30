@@ -565,12 +565,22 @@ func TestSparkApplicationValidatorValidateCreate_ConfigMapNames(t *testing.T) {
 					{Name: "spark-conf", Path: "/tmp/conf"},
 					{Name: "other-conf", Path: "/tmp/conf/"},
 					{Name: "third-conf", Path: "/tmp//conf/."},
+					{Name: "fourth-conf", Path: "tmp/conf"},
 				}
 			},
 			wantErrors: []string{
 				`spec.driver.configMaps[1].path has duplicate mount path "/tmp/conf/"`,
 				`spec.driver.configMaps[2].path has duplicate mount path "/tmp//conf/."`,
+				`spec.driver.configMaps[3].path has duplicate mount path "tmp/conf"`,
 			},
+		},
+		{
+			name: "driver ConfigMap relative mount path collides with sparkConfigMap",
+			mutate: func(app *v1beta2.SparkApplication) {
+				app.Spec.SparkConfigMap = ptr.To("spark-conf")
+				app.Spec.Driver.ConfigMaps = []v1beta2.NamePath{{Name: "other-conf", Path: "etc/spark/conf"}}
+			},
+			wantErrors: []string{`spec.driver.configMaps[0].path has mount path "etc/spark/conf" reserved for sparkConfigMap`},
 		},
 		{
 			name: "driver ConfigMap mount path with trailing slash collides with sparkConfigMap",

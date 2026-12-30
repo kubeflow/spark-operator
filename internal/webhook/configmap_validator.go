@@ -102,7 +102,7 @@ func validateConfigMapList(path *field.Path, configMaps []v1beta2.NamePath, rese
 			errs = append(errs, fmt.Errorf("%s must not be empty", pathField))
 			continue
 		}
-		cleanPath := stdpath.Clean(configMap.Path)
+		cleanPath := stdpath.Clean("/" + configMap.Path)
 		switch {
 		case seen[cleanPath]:
 			errs = append(errs, fmt.Errorf("%s has duplicate mount path %q", pathField, configMap.Path))
