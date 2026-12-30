@@ -1,0 +1,86 @@
+# Copyright The Kubeflow Authors.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+name: PR Gate
+
+on:
+  workflow_run: # zizmor: ignore[dangerous-triggers] no pull request code is checked out or run
+    workflows: [PR Gate Trigger]
+    types: [requested]
+
+permissions: {}
+
+jobs:
+  resolve-pr:
+    if: >-
+      github.event.workflow_run.event == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      number: ${{ steps.resolve.outputs.number }}
+    steps:
+      - name: Resolve the open PR from trusted workflow-run metadata
+        id: resolve
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        with:
+          script: |
+            const run = context.payload.workflow_run;
+            const workflowPath = run.path?.split('@', 1)[0] ?? '';
+            if (!workflowPath.endsWith('.github/workflows/pr-gate-trigger.yaml')) {
+              core.notice(`Unexpected trigger workflow path: ${run.path ?? '(missing)'}`);
+              return;
+            }
+            const headRepo = run.head_repository;
+            if (!headRepo?.owner?.login || !run.head_branch) {
+              core.notice('Workflow run has incomplete PR head metadata; skipping.');
+              return;
+            }
+
+            const candidates = await github.paginate(github.rest.pulls.list, {
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              state: 'open',
+              base: 'master',
+              head: `${headRepo.owner.login}:${run.head_branch}`,
+              per_page: 100,
+            });
+            const matches = candidates.filter(pr => pr.head.repo?.id === headRepo.id);
+            if (matches.length !== 1) {
+              core.notice(`Expected one open PR for workflow head; found ${matches.length}. Skipping.`);
+              return;
+            }
+
+            core.setOutput('number', String(matches[0].number));
+
+  pr-gate:
+    needs: resolve-pr
+    if: needs.resolve-pr.outputs.number != ''
+    concurrency:
+      group: pr-gate-${{ needs.resolve-pr.outputs.number }}
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    permissions:
+      contents: read
+      issues: read
+      pull-requests: write
+    steps:
+      - name: Run PR admission gate
+        uses: kubeflow/testing/.github/actions/pr-gate@4cdb54398fbb75d8b862f89c6337437f6c66d5cf
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          pull-request-number: ${{ needs.resolve-pr.outputs.number }}
