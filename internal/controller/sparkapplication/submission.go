@@ -1189,6 +1189,7 @@ func buildDriverPodTemplate(app *v1beta2.SparkApplication) *corev1.PodTemplateSp
 		}
 	} else {
 		template = template.DeepCopy()
+		addVolumeDeviceSources(&template.Spec, app.Spec.Volumes)
 	}
 
 	ownerReference := util.GetOwnerReference(app)
@@ -1214,6 +1215,7 @@ func buildExecutorPodTemplate(app *v1beta2.SparkApplication) *corev1.PodTemplate
 		}
 	} else {
 		template = template.DeepCopy()
+		addVolumeDeviceSources(&template.Spec, app.Spec.Volumes)
 	}
 
 	// Executor pods are controlled by the driver pod (Spark sets the controller
@@ -1222,6 +1224,32 @@ func buildExecutorPodTemplate(app *v1beta2.SparkApplication) *corev1.PodTemplate
 	// owners are gone, so a second owner would keep executor pods alive after
 	// the driver pod is deleted (e.g. on suspend).
 	return template
+}
+
+func addVolumeDeviceSources(spec *corev1.PodSpec, volumes []corev1.Volume) {
+	needed := make(map[string]bool)
+	for _, containers := range [][]corev1.Container{spec.InitContainers, spec.Containers} {
+		for i := range containers {
+			for _, device := range containers[i].VolumeDevices {
+				needed[device.Name] = true
+			}
+		}
+	}
+	if len(needed) == 0 {
+		return
+	}
+	for _, volume := range spec.Volumes {
+		delete(needed, volume.Name)
+	}
+	for i := range volumes {
+		volume := &volumes[i]
+		// Kubernetes accepts only PVCs and generic ephemeral volumes for raw block devices.
+		if !needed[volume.Name] || (volume.PersistentVolumeClaim == nil && volume.Ephemeral == nil) {
+			continue
+		}
+		spec.Volumes = append(spec.Volumes, *volume.DeepCopy())
+		delete(needed, volume.Name)
+	}
 }
 
 // loadSparkDefaultsOption adds `--load-spark-defaults` flag to the command when feature gate `LoadSparkDefaults` is enabled.
