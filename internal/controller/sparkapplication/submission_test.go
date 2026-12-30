@@ -25,6 +25,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -645,6 +646,79 @@ func TestExecutorPodTemplateContents(t *testing.T) {
 			assert.Equal(t, string(expectedBytes), string(actualBytes))
 		})
 	}
+}
+
+func TestBuildPodTemplatesWithVolumeDevices(t *testing.T) {
+	claim := func(name, claimName string) corev1.Volume {
+		return corev1.Volume{Name: name, VolumeSource: corev1.VolumeSource{
+			PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: claimName},
+		}}
+	}
+	container := func(name, volume string) corev1.Container {
+		return corev1.Container{Name: name, VolumeDevices: []corev1.VolumeDevice{
+			{Name: volume, DevicePath: "/dev/" + volume},
+		}}
+	}
+	data := claim("data", "driver-data")
+	scratch := corev1.Volume{Name: "scratch", VolumeSource: corev1.VolumeSource{
+		Ephemeral: &corev1.EphemeralVolumeSource{
+			VolumeClaimTemplate: &corev1.PersistentVolumeClaimTemplate{
+				Spec: corev1.PersistentVolumeClaimSpec{
+					VolumeMode:       ptr.To(corev1.PersistentVolumeBlock),
+					StorageClassName: ptr.To("block-storage"),
+					AccessModes:      []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
+					Resources: corev1.VolumeResourceRequirements{
+						Requests: corev1.ResourceList{corev1.ResourceStorage: resource.MustParse("20Gi")},
+					},
+				},
+			},
+		},
+	}}
+
+	t.Run("resolve only the devices used by each template", func(t *testing.T) {
+		app := &v1beta2.SparkApplication{}
+		app.Spec.Volumes = []corev1.Volume{data, scratch, claim("unused", "unused")}
+		app.Spec.Driver.Template = &corev1.PodTemplateSpec{Spec: corev1.PodSpec{
+			Containers: []corev1.Container{container(common.SparkDriverContainerName, "data")},
+		}}
+		app.Spec.Executor.Template = &corev1.PodTemplateSpec{Spec: corev1.PodSpec{
+			InitContainers: []corev1.Container{container("prepare", "scratch")},
+			Containers:     []corev1.Container{container(common.Spark3DefaultExecutorContainerName, "scratch")},
+		}}
+		before := app.DeepCopy()
+
+		driver := buildDriverPodTemplate(app)
+		executor := buildExecutorPodTemplate(app)
+		require.Equal(t, []corev1.Volume{data}, driver.Spec.Volumes)
+		require.Equal(t, []corev1.Volume{scratch}, executor.Spec.Volumes)
+		assert.NotSame(t, data.PersistentVolumeClaim, driver.Spec.Volumes[0].PersistentVolumeClaim)
+		assert.NotSame(t, scratch.Ephemeral, executor.Spec.Volumes[0].Ephemeral)
+		assert.Equal(t, before.Spec.Driver.Template.Spec.Containers, driver.Spec.Containers)
+		assert.Equal(t, before.Spec.Executor.Template.Spec.Containers, executor.Spec.Containers)
+		assert.Equal(t, before, app)
+	})
+
+	t.Run("keep template volumes and resolve devices in init containers and sidecars", func(t *testing.T) {
+		existing := claim("data", "template-data")
+		extra := claim("extra", "extra-claim")
+		app := &v1beta2.SparkApplication{}
+		app.Spec.Volumes = []corev1.Volume{data, scratch, extra}
+		app.Spec.Driver.Template = &corev1.PodTemplateSpec{Spec: corev1.PodSpec{
+			Volumes:        []corev1.Volume{existing},
+			InitContainers: []corev1.Container{container("prepare", "scratch")},
+			Containers:     []corev1.Container{container(common.SparkDriverContainerName, "data"), container("sidecar", "extra")},
+		}}
+		assert.Equal(t, []corev1.Volume{existing, scratch, extra}, buildDriverPodTemplate(app).Spec.Volumes)
+	})
+
+	t.Run("leave unknown names and non-claim volumes unresolved", func(t *testing.T) {
+		app := &v1beta2.SparkApplication{}
+		app.Spec.Volumes = []corev1.Volume{{Name: "files", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}}}
+		app.Spec.Executor.Template = &corev1.PodTemplateSpec{Spec: corev1.PodSpec{
+			Containers: []corev1.Container{container(common.Spark3DefaultExecutorContainerName, "files"), container("sidecar", "unknown")},
+		}}
+		assert.Equal(t, app.Spec.Executor.Template, buildExecutorPodTemplate(app))
+	})
 }
 
 func TestBuildSparkSubmitArgsSkipPodTemplates(t *testing.T) {
