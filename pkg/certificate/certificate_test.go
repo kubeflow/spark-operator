@@ -27,6 +27,7 @@ import (
 	. "github.com/onsi/gomega"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 
@@ -202,5 +203,94 @@ var _ = Describe("Certificate Provider", func() {
 			Expect(err).To(BeNil())
 			Expect(serverPEM).ShouldNot(Equal(expiredPEM))
 		})
+	})
+
+	Context("The webhook secret is managed by cert-manager", func() {
+		ctx := context.Background()
+		secretName := "spark-operator-webhook-cert-manager-secret"
+		secretNamespace := "default"
+
+		var secret *corev1.Secret
+		var cp *certificate.Provider
+
+		BeforeEach(func() {
+			By("Generating certificates to populate the secret")
+			generator := certificate.NewProvider(k8sClient, secretName, secretNamespace, false)
+			Expect(generator.Generate()).To(Succeed())
+			caCert, err := generator.CACert()
+			Expect(err).NotTo(HaveOccurred())
+			serverCert, err := generator.ServerCert()
+			Expect(err).NotTo(HaveOccurred())
+			serverKey, err := generator.ServerKey()
+			Expect(err).NotTo(HaveOccurred())
+
+			secret = &corev1.Secret{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      secretName,
+					Namespace: secretNamespace,
+				},
+				Data: map[string][]byte{
+					common.CACert:  caCert,
+					common.TLSCert: serverCert,
+					common.TLSKey:  serverKey,
+				},
+			}
+			cp = certificate.NewProvider(k8sClient, secretName, secretNamespace, true)
+		})
+
+		createSecret := func() {
+			Expect(k8sClient.Create(ctx, secret)).To(Succeed())
+			DeferCleanup(func() {
+				Expect(k8sClient.Delete(ctx, secret)).To(Succeed())
+			})
+		}
+
+		It("Should load the certificates from the secret", func() {
+			createSecret()
+			Expect(cp.SyncSecret(ctx, secretName, secretNamespace)).To(Succeed())
+
+			caCert, err := cp.CACert()
+			Expect(err).NotTo(HaveOccurred())
+			Expect(caCert).To(Equal(secret.Data[common.CACert]))
+			serverCert, err := cp.ServerCert()
+			Expect(err).NotTo(HaveOccurred())
+			Expect(serverCert).To(Equal(secret.Data[common.TLSCert]))
+			serverKey, err := cp.ServerKey()
+			Expect(err).NotTo(HaveOccurred())
+			Expect(serverKey).To(Equal(secret.Data[common.TLSKey]))
+		})
+
+		It("Should return a not found error when the secret does not exist", func() {
+			err := cp.SyncSecret(ctx, secretName, secretNamespace)
+			Expect(apierrors.IsNotFound(err)).To(BeTrue())
+		})
+
+		DescribeTable("Should fail when a field is missing",
+			func(field string) {
+				delete(secret.Data, field)
+				createSecret()
+				Expect(cp.SyncSecret(ctx, secretName, secretNamespace)).To(MatchError(ContainSubstring("is empty")))
+			},
+			Entry("CA certificate", common.CACert),
+			Entry("server certificate", common.TLSCert),
+			Entry("server private key", common.TLSKey),
+		)
+
+		It("Should fail when a field is not PEM encoded", func() {
+			secret.Data[common.CACert] = []byte("invalid")
+			createSecret()
+			Expect(cp.SyncSecret(ctx, secretName, secretNamespace)).To(MatchError(ContainSubstring("failed to decode secret data to pem block")))
+		})
+
+		DescribeTable("Should name the field that cannot be parsed",
+			func(field, blockType, expected string) {
+				secret.Data[field] = pem.EncodeToMemory(&pem.Block{Type: blockType, Bytes: []byte("invalid")})
+				createSecret()
+				Expect(cp.SyncSecret(ctx, secretName, secretNamespace)).To(MatchError(ContainSubstring(expected)))
+			},
+			Entry("CA certificate", common.CACert, "CERTIFICATE", "failed to parse CA certificate"),
+			Entry("server certificate", common.TLSCert, "CERTIFICATE", "failed to parse server certificate"),
+			Entry("server private key", common.TLSKey, "RSA PRIVATE KEY", "failed to parse server private key"),
+		)
 	})
 })
