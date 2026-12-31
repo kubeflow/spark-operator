@@ -1,81 +1,60 @@
-{{ define "type" }}
+{{- define "type" }}
+{{- $type := . }}
+{{- $version := base .Package }}
+{{- if markdownShouldRenderType . }}
 
-<h3 id="{{ anchorIDForType . }}">
-    {{- .Name.Name }}
-    {{ if eq .Kind "Alias" }}(<code>{{.Underlying}}</code> alias){{ end -}}
-</h3>
-{{ with (typeReferences .) }}
-    <p>
-        (<em>Appears on:</em>
-        {{- $prev := "" -}}
-        {{- range . -}}
-            {{- if $prev -}}, {{ end -}}
-            {{- $prev = . -}}
-            <a href="{{ linkForType . }}">{{ typeDisplayName . }}</a>
-        {{- end -}}
-        )
-    </p>
-{{ end }}
+<a id="{{ $version }}-{{ lower .Name }}"></a>
 
-<div>
-    {{ safe (renderComments .CommentLines) }}
-</div>
+#### {{ .Name }}
+{{- if .IsAlias }}
 
-{{ with (constantsOfType .) }}
-<table>
-    <thead>
-        <tr>
-            <th>Value</th>
-            <th>Description</th>
-        </tr>
-    </thead>
-    <tbody>
-      {{- range . -}}
-      <tr>
-        {{- /*
-            renderComments implicitly creates a <p> element, so we
-            add one to the display name as well to make the contents
-            of the two cells align evenly.
-        */ -}}
-        <td><p>{{ typeDisplayName . }}</p></td>
-        <td>{{ safe (renderComments .CommentLines) }}</td>
-      </tr>
-      {{- end -}}
-    </tbody>
-</table>
-{{ end }}
+_Underlying type:_ _{{ template "typeLink" (list $version (markdownRenderTypeLink .UnderlyingType)) }}_
+{{- end }}
+{{- if .Doc }}
 
-{{ if .Members }}
-<table>
-    <thead>
-        <tr>
-            <th>Field</th>
-            <th>Description</th>
-        </tr>
-    </thead>
-    <tbody>
-        {{ if isExportedType . }}
-        <tr>
-            <td>
-                <code>apiVersion</code><br/>
-                string</td>
-            <td>
-                <code>
-                    {{apiGroup .}}
-                </code>
-            </td>
-        </tr>
-        <tr>
-            <td>
-                <code>kind</code><br/>
-                string
-            </td>
-            <td><code>{{.Name.Name}}</code></td>
-        </tr>
-        {{ end }}
-        {{ template "members" .}}
-    </tbody>
-</table>
-{{ end }}
+{{ .Doc | replace "<" "&lt;" }}
+{{- end }}
+{{- if .Validation }}
 
-{{ end }}
+_Validation:_
+{{- range .Validation }}
+- {{ . }}
+{{- end }}
+{{- end }}
+{{- if .References }}
+
+_Appears in:_
+{{- range .SortedReferences }}
+- {{ template "typeLink" (list $version (markdownRenderTypeLink .)) }}
+{{- end }}
+{{- end }}
+{{- if .Members }}
+
+| Field | Description | Validation |
+| --- | --- | --- |
+{{- if .GVK }}
+| `apiVersion` _string_ | `{{ .GVK.Group }}/{{ .GVK.Version }}` | |
+| `kind` _string_ | `{{ .GVK.Kind }}` | |
+{{- end }}
+{{- range .Members }}
+| `{{ .Name }}` _{{ template "typeLink" (list $version (markdownRenderType .Type)) }}_ | {{ template "fieldDoc" . }} | {{ range $i, $rule := .Validation }}{{ if $i }}<br />{{ end }}{{ markdownRenderFieldDoc $rule }}{{ end }} |
+{{- end }}
+{{- end }}
+{{- if .EnumValues }}
+
+| Value | Description |
+| --- | --- |
+{{- range .EnumValues }}
+| `{{ .Name | default "\"\"" }}` | {{ markdownRenderFieldDoc .Doc }} |
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end -}}
+
+{{- define "fieldDoc" -}}
+{{- if eq .Name "metadata" -}}
+Refer to the Kubernetes API documentation for the fields of `metadata`.
+{{- else -}}
+{{ .Doc | replace "<" "&lt;" | markdownRenderFieldDoc }}
+{{- end -}}
+{{- end -}}

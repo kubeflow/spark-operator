@@ -118,7 +118,7 @@ Dependencies
   setup-envtest                   Download the binaries required for ENVTEST in the local bin directory.
   envtest                         Download setup-envtest locally if necessary.
   golangci-lint                   Download golangci-lint locally if necessary.
-  gen-crd-api-reference-docs      Download gen-crd-api-reference-docs locally if necessary.
+  crd-ref-docs                    Download crd-ref-docs locally if necessary.
   helm                            Download helm locally if necessary.
   helm-unittest-plugin            Download helm unittest plugin locally if necessary.
   helm-docs-plugin                Download helm-docs plugin locally if necessary.
