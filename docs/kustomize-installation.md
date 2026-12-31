@@ -58,6 +58,33 @@ namespace, not in the operator namespace:
 kubectl apply -k config/spark-rbac/ -n <app-namespace>
 ```
 
+### Spark Driver Monitoring (config/spark-monitoring)
+
+`config/spark-monitoring/` is not included in `config/default` either.  It
+creates a `PodMonitor` that tells the Prometheus Operator to scrape the Spark
+driver pods launched by the operator, at `/metrics/prometheus` and
+`/metrics/executors/prometheus` on their `spark-ui` port.  Like the Spark RBAC,
+it belongs in each application namespace:
+
+```bash
+kubectl apply -k config/spark-monitoring/ -n <app-namespace>
+```
+
+Prometheus finds the `PodMonitor` only if its labels and namespace match the
+`podMonitorSelector` and `podMonitorNamespaceSelector` of your `Prometheus`
+resource.  Add the labels it expects in an overlay if needed.  For
+kube-prometheus-stack, see the selector settings in the
+[monitoring guide](website/user-guide/monitoring-with-jmx-and-prometheus.md).
+
+Spark serves `/metrics/executors/prometheus` by default since Spark 4.0; on
+Spark 3.x, set `spark.ui.prometheus.enabled=true`.  It serves
+`/metrics/prometheus` with
+`spark.metrics.conf.*.sink.prometheusServlet.class=org.apache.spark.metrics.sink.PrometheusServlet`
+and `spark.metrics.conf.*.sink.prometheusServlet.path=/metrics/prometheus`.
+Set `spark.metrics.namespace`, for example to `${spark.app.name}`, to keep the
+application ID out of driver metric names.  Each target gets a `metrics_path`
+label with its path.
+
 ## Quick Start
 
 Clone and install the operator:
@@ -127,7 +154,8 @@ The controller and webhook Deployments already carry the Prometheus
 annotations (`prometheus.io/scrape`, `prometheus.io/port`,
 `prometheus.io/path`), so basic annotation-based scraping works without this
 resource.  The `PodMonitor` is for clusters using the Prometheus Operator's
-CRD-based service discovery.
+CRD-based service discovery.  To scrape the Spark driver pods too, see Spark
+Driver Monitoring (config/spark-monitoring) above.
 
 ### Public ConfigMap (config/public)
 

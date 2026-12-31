@@ -404,3 +404,47 @@ func TestKustomizePublicConfigMap(t *testing.T) {
 		assert.Equal(t, "system:authenticated", rb.Subjects[0].Name)
 	})
 }
+
+func TestKustomizeSparkMonitoring(t *testing.T) {
+	resources := buildKustomize(t, "spark-monitoring")
+
+	t.Run("ResourceInventory", func(t *testing.T) {
+		assert.Len(t, resources, 1, "config/spark-monitoring should only contain the Spark driver PodMonitor")
+		assert.Equal(t, 1, countKind(resources, "PodMonitor"), "unexpected PodMonitor count")
+	})
+
+	t.Run("Namespace", func(t *testing.T) {
+		for i := range resources {
+			assert.Empty(t, resources[i].GetNamespace(),
+				"%s %q should take the namespace it is applied to", resources[i].GetKind(), resources[i].GetName())
+		}
+	})
+
+	t.Run("DriverPodMonitor", func(t *testing.T) {
+		obj := findResource(resources, "PodMonitor", "spark-operator-spark-driver")
+		require.NotNil(t, obj, "PodMonitor 'spark-operator-spark-driver' not found")
+
+		selector, _, err := unstructured.NestedStringMap(obj.Object, "spec", "selector", "matchLabels")
+		require.NoError(t, err)
+		assert.Equal(t, map[string]string{
+			"spark-role": "driver",
+			"sparkoperator.k8s.io/launched-by-spark-operator": "true",
+		}, selector, "PodMonitor should select the driver pods launched by the operator")
+
+		endpoints, _, err := unstructured.NestedSlice(obj.Object, "spec", "podMetricsEndpoints")
+		require.NoError(t, err)
+		var paths []string
+		for _, e := range endpoints {
+			endpoint, ok := e.(map[string]any)
+			require.True(t, ok, "unexpected endpoint %v", e)
+			assert.Equal(t, "spark-ui", endpoint["port"])
+			assert.Equal(t, []any{map[string]any{
+				"sourceLabels": []any{"__metrics_path__"},
+				"targetLabel":  "metrics_path",
+			}}, endpoint["relabelings"], "each endpoint should copy its path into the metrics_path label")
+			path, _ := endpoint["path"].(string)
+			paths = append(paths, path)
+		}
+		assert.Equal(t, []string{"/metrics/prometheus", "/metrics/executors/prometheus"}, paths)
+	})
+}

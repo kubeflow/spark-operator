@@ -1,0 +1,61 @@
+{{- /*
+Copyright The Kubeflow Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/ -}}
+
+{{- $sparkPodMonitor := .Values.prometheus.sparkPodMonitor | default dict }}
+{{- if $sparkPodMonitor.create }}
+{{- if not (.Capabilities.APIVersions.Has "monitoring.coreos.com/v1/PodMonitor") }}
+{{- fail "The cluster does not support the required API version `monitoring.coreos.com/v1` for `PodMonitor`. Install the Prometheus Operator `PodMonitor` CRD, or set `prometheus.sparkPodMonitor.create` to false." }}
+{{- end }}
+{{- $jobNamespaces := .Values.spark.jobNamespaces | default list }}
+{{- $allNamespaces := or (has "" $jobNamespaces) (and (empty $jobNamespaces) (not .Values.spark.jobNamespaceSelector)) }}
+{{- if $allNamespaces }}
+{{- $jobNamespaces = list (include "spark-operator.namespace" .) }}
+{{- end }}
+{{- range $jobNamespace := $jobNamespaces }}
+
+---
+apiVersion: monitoring.coreos.com/v1
+kind: PodMonitor
+metadata:
+  name: {{ include "spark-operator.prometheus.sparkPodMonitorName" $ }}
+  namespace: {{ $jobNamespace }}
+  labels:
+    {{- include "spark-operator.labels" $ | nindent 4 }}
+    {{- with $sparkPodMonitor.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  {{- if $allNamespaces }}
+  namespaceSelector:
+    any: true
+  {{- end }}
+  selector:
+    matchLabels:
+      spark-role: driver
+      sparkoperator.k8s.io/launched-by-spark-operator: "true"
+  podMetricsEndpoints:
+  {{- range $path := $sparkPodMonitor.paths }}
+  - port: spark-ui
+    path: {{ $path | quote }}
+    scheme: {{ $sparkPodMonitor.podMetricsEndpoint.scheme }}
+    interval: {{ $sparkPodMonitor.podMetricsEndpoint.interval }}
+    relabelings:
+    - sourceLabels:
+      - __metrics_path__
+      targetLabel: metrics_path
+  {{- end }}
+{{- end }}
+{{- end }}

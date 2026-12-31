@@ -111,8 +111,10 @@ Before accessing dashboards, make sure you have a Prometheus stack installed and
 > In your `values.yaml`, be sure to set the following to ensure Prometheus scrapes `PodMonitor` and `ServiceMonitor` objects cluster-wide:
 >
 > ```yaml
-> serviceMonitorSelectorNilUsesHelmValues: false
-> podMonitorSelectorNilUsesHelmValues: false
+> prometheus:
+>   prometheusSpec:
+>     serviceMonitorSelectorNilUsesHelmValues: false
+>     podMonitorSelectorNilUsesHelmValues: false
 > ```
 
 ### Access Grafana:

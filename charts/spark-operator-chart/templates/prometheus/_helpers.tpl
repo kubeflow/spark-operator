@@ -20,3 +20,10 @@ Create the name of pod monitor
 {{- define "spark-operator.prometheus.podMonitorName" -}}
 {{- include "spark-operator.fullname" . }}-podmonitor
 {{- end -}}
+
+{{/*
+Create the name of the pod monitor for Spark driver pods
+*/}}
+{{- define "spark-operator.prometheus.sparkPodMonitorName" -}}
+{{- include "spark-operator.spark.name" . }}-driver
+{{- end -}}

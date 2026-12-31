@@ -1,0 +1,205 @@
+# Copyright The Kubeflow Authors.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+suite: Test Spark driver pod monitor
+
+templates:
+  - prometheus/spark_podmonitor.yaml
+
+release:
+  name: spark-operator
+  namespace: spark-operator
+
+tests:
+  - it: Should not create the Spark driver pod monitor by default
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: Should not fail if `prometheus.sparkPodMonitor` is not set
+    set:
+      prometheus:
+        sparkPodMonitor: null
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: Should fail if the cluster does not support `monitoring.coreos.com/v1/PodMonitor`
+    set:
+      prometheus:
+        sparkPodMonitor:
+          create: true
+    asserts:
+      - failedTemplate:
+          errorMessage: "The cluster does not support the required API version `monitoring.coreos.com/v1` for `PodMonitor`. Install the Prometheus Operator `PodMonitor` CRD, or set `prometheus.sparkPodMonitor.create` to false."
+
+  - it: Should create the Spark driver pod monitor in namespace `default` by default
+    capabilities:
+      apiVersions:
+        - monitoring.coreos.com/v1/PodMonitor
+    set:
+      prometheus:
+        sparkPodMonitor:
+          create: true
+    asserts:
+      - hasDocuments:
+          count: 1
+      - containsDocument:
+          apiVersion: monitoring.coreos.com/v1
+          kind: PodMonitor
+          name: spark-operator-spark-driver
+          namespace: default
+      - notExists:
+          path: spec.namespaceSelector
+      - equal:
+          path: spec.selector.matchLabels
+          value:
+            spark-role: driver
+            sparkoperator.k8s.io/launched-by-spark-operator: "true"
+      - equal:
+          path: spec.podMetricsEndpoints
+          value:
+            - port: spark-ui
+              path: /metrics/prometheus
+              scheme: http
+              interval: 5s
+              relabelings:
+                - sourceLabels:
+                    - __metrics_path__
+                  targetLabel: metrics_path
+            - port: spark-ui
+              path: /metrics/executors/prometheus
+              scheme: http
+              interval: 5s
+              relabelings:
+                - sourceLabels:
+                    - __metrics_path__
+                  targetLabel: metrics_path
+
+  - it: Should create the Spark driver pod monitor in every Spark job namespace
+    capabilities:
+      apiVersions:
+        - monitoring.coreos.com/v1/PodMonitor
+    set:
+      spark:
+        jobNamespaces:
+          - ns1
+          - ns2
+      prometheus:
+        sparkPodMonitor:
+          create: true
+    asserts:
+      - hasDocuments:
+          count: 2
+      - equal:
+          path: metadata.namespace
+          value: ns1
+        documentIndex: 0
+      - equal:
+          path: metadata.namespace
+          value: ns2
+        documentIndex: 1
+
+  - it: Should create one Spark driver pod monitor for all namespaces if `spark.jobNamespaces` includes an empty string
+    capabilities:
+      apiVersions:
+        - monitoring.coreos.com/v1/PodMonitor
+    set:
+      namespaceOverride: spark-operator-system
+      spark:
+        jobNamespaces:
+          - ns1
+          - ""
+      prometheus:
+        sparkPodMonitor:
+          create: true
+    asserts:
+      - hasDocuments:
+          count: 1
+      - equal:
+          path: metadata.namespace
+          value: spark-operator-system
+      - equal:
+          path: spec.namespaceSelector
+          value:
+            any: true
+
+  - it: Should create one Spark driver pod monitor for all namespaces if `spark.jobNamespaces` is empty
+    capabilities:
+      apiVersions:
+        - monitoring.coreos.com/v1/PodMonitor
+    set:
+      spark:
+        jobNamespaces: []
+      prometheus:
+        sparkPodMonitor:
+          create: true
+    asserts:
+      - hasDocuments:
+          count: 1
+      - equal:
+          path: metadata.namespace
+          value: spark-operator
+      - equal:
+          path: spec.namespaceSelector
+          value:
+            any: true
+
+  - it: Should not create the Spark driver pod monitor if `spark.jobNamespaces` is empty and `spark.jobNamespaceSelector` is set
+    capabilities:
+      apiVersions:
+        - monitoring.coreos.com/v1/PodMonitor
+    set:
+      spark:
+        jobNamespaces: []
+        jobNamespaceSelector:
+          matchLabels:
+            spark: enabled
+      prometheus:
+        sparkPodMonitor:
+          create: true
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: Should use the specified labels, paths and podMetricsEndpoint
+    capabilities:
+      apiVersions:
+        - monitoring.coreos.com/v1/PodMonitor
+    set:
+      prometheus:
+        sparkPodMonitor:
+          create: true
+          labels:
+            key1: value1
+          paths:
+            - /metrics/driver/prometheus/
+          podMetricsEndpoint:
+            scheme: https
+            interval: 30s
+    asserts:
+      - equal:
+          path: metadata.labels.key1
+          value: value1
+      - equal:
+          path: spec.podMetricsEndpoints
+          value:
+            - port: spark-ui
+              path: /metrics/driver/prometheus/
+              scheme: https
+              interval: 30s
+              relabelings:
+                - sourceLabels:
+                    - __metrics_path__
+                  targetLabel: metrics_path
