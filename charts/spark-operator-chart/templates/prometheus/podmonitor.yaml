@@ -34,6 +34,20 @@ spec:
   podMetricsEndpoints:
   - interval: {{ .Values.prometheus.podMonitor.podMetricsEndpoint.interval }}
     port: {{ .Values.prometheus.metrics.portName | quote }}
+    {{- /*
+    Like the operator, trim the endpoint and add a leading "/". Use it as the path only if it has nothing
+    but unreserved characters and "/", with no "//", "." or ".." segments, so the operator serves it as
+    written. Otherwise keep /metrics, which the operator always serves with the same metrics.
+    */}}
+    {{- $endpoint := .Values.prometheus.metrics.endpoint | trim }}
+    {{- if and $endpoint (not (hasPrefix "/" $endpoint)) }}
+    {{- $endpoint = printf "/%s" $endpoint }}
+    {{- end }}
+    {{- $path := "/metrics" }}
+    {{- if and (regexMatch "^/[A-Za-z0-9._~/-]*$" $endpoint) (not (regexMatch "//|/[.][.]?(/|$)" $endpoint)) }}
+    {{- $path = $endpoint }}
+    {{- end }}
+    path: {{ $path | quote }}
     scheme: {{ .Values.prometheus.podMonitor.podMetricsEndpoint.scheme }}
   jobLabel: {{ .Values.prometheus.podMonitor.jobLabel }}
   namespaceSelector:

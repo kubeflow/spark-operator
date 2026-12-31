@@ -74,6 +74,7 @@ tests:
         metrics:
           enable: true
           portName: custom-port
+          endpoint: /custom-metrics
         podMonitor:
           create: true
           labels:
@@ -93,11 +94,140 @@ tests:
           path: spec.podMetricsEndpoints[0]
           value:
             port: custom-port
+            path: /custom-metrics
             scheme: https
             interval: 10s
       - equal:
           path: spec.jobLabel
           value: custom-job-label
+
+  - it: Should keep unreserved characters and slashes in the path
+    capabilities:
+      apiVersions:
+        - monitoring.coreos.com/v1/PodMonitor
+    set:
+      prometheus:
+        metrics:
+          enable: true
+          endpoint: /custom.metrics_v1~x-y/z
+        podMonitor:
+          create: true
+    asserts:
+      - equal:
+          path: spec.podMetricsEndpoints[0].path
+          value: /custom.metrics_v1~x-y/z
+
+  - it: Should trim the endpoint and add a leading slash
+    capabilities:
+      apiVersions:
+        - monitoring.coreos.com/v1/PodMonitor
+    set:
+      prometheus:
+        metrics:
+          enable: true
+          endpoint: " custom-metrics "
+        podMonitor:
+          create: true
+    asserts:
+      - equal:
+          path: spec.podMetricsEndpoints[0].path
+          value: /custom-metrics
+
+  - it: Should use `/metrics` as the path if the endpoint is empty
+    capabilities:
+      apiVersions:
+        - monitoring.coreos.com/v1/PodMonitor
+    set:
+      prometheus:
+        metrics:
+          enable: true
+          endpoint: ""
+        podMonitor:
+          create: true
+    asserts:
+      - equal:
+          path: spec.podMetricsEndpoints[0].path
+          value: /metrics
+
+  - it: Should use `/metrics` as the path if the endpoint contains a percent-escape
+    capabilities:
+      apiVersions:
+        - monitoring.coreos.com/v1/PodMonitor
+    set:
+      prometheus:
+        metrics:
+          enable: true
+          endpoint: /custom%FFmetrics
+        podMonitor:
+          create: true
+    asserts:
+      - equal:
+          path: spec.podMetricsEndpoints[0].path
+          value: /metrics
+
+  - it: Should use `/metrics` as the path if the endpoint contains `?` or `#`
+    capabilities:
+      apiVersions:
+        - monitoring.coreos.com/v1/PodMonitor
+    set:
+      prometheus:
+        metrics:
+          enable: true
+          endpoint: /custom?x=1#y
+        podMonitor:
+          create: true
+    asserts:
+      - equal:
+          path: spec.podMetricsEndpoints[0].path
+          value: /metrics
+
+  - it: Should use `/metrics` as the path if the endpoint is a mux pattern
+    capabilities:
+      apiVersions:
+        - monitoring.coreos.com/v1/PodMonitor
+    set:
+      prometheus:
+        metrics:
+          enable: true
+          endpoint: "/custom/{$}"
+        podMonitor:
+          create: true
+    asserts:
+      - equal:
+          path: spec.podMetricsEndpoints[0].path
+          value: /metrics
+
+  - it: Should use `/metrics` as the path if the endpoint contains a `.` or `..` segment
+    capabilities:
+      apiVersions:
+        - monitoring.coreos.com/v1/PodMonitor
+    set:
+      prometheus:
+        metrics:
+          enable: true
+          endpoint: /custom/../metrics
+        podMonitor:
+          create: true
+    asserts:
+      - equal:
+          path: spec.podMetricsEndpoints[0].path
+          value: /metrics
+
+  - it: Should use `/metrics` as the path if the endpoint contains `//`
+    capabilities:
+      apiVersions:
+        - monitoring.coreos.com/v1/PodMonitor
+    set:
+      prometheus:
+        metrics:
+          enable: true
+          endpoint: //custom/custom-metrics
+        podMonitor:
+          create: true
+    asserts:
+      - equal:
+          path: spec.podMetricsEndpoints[0].path
+          value: /metrics
 
   - it: Should create pod monitor in the release namespace if `namespaceOverride` is not set
     capabilities:
