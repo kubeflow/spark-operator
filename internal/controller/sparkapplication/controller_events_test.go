@@ -17,7 +17,9 @@ limitations under the License.
 package sparkapplication
 
 import (
+	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/stretchr/testify/assert"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -68,6 +70,51 @@ func TestRecordSparkApplicationEvent(t *testing.T) {
 			r := &Reconciler{recorder: rec}
 			r.recordSparkApplicationEvent(newEventTestApp(tt.state))
 			assert.Equal(t, tt.want, recordedEvent(t, rec))
+		})
+	}
+}
+
+func TestRecordEventTruncatesLongNote(t *testing.T) {
+	// The API server rejects an events.k8s.io/v1 Event whose note is longer than 1024 bytes.
+	long := strings.Repeat("é", 2000)
+	app := func(state v1beta2.ApplicationStateType) *v1beta2.SparkApplication {
+		a := newEventTestApp(state)
+		a.Status.AppState.ErrorMessage = long
+		return a
+	}
+	tests := []struct {
+		name   string
+		record func(r *Reconciler)
+		prefix string
+	}{
+		{
+			"submission failed",
+			func(r *Reconciler) { r.recordSparkApplicationEvent(app(v1beta2.ApplicationStateFailedSubmission)) },
+			"Warning SparkApplicationSubmissionFailed ",
+		},
+		{
+			"application failed",
+			func(r *Reconciler) { r.recordSparkApplicationEvent(app(v1beta2.ApplicationStateFailed)) },
+			"Warning SparkApplicationFailed ",
+		},
+		{
+			"executor failed",
+			func(r *Reconciler) {
+				r.recordExecutorEvent(app(v1beta2.ApplicationStateRunning), v1beta2.ExecutorStateFailed, "spark-pi-exec-1", int32(1), "Error", long)
+			},
+			"Warning SparkExecutorFailed ",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			rec := events.NewFakeRecorder(1)
+			tt.record(&Reconciler{recorder: rec})
+			note, found := strings.CutPrefix(recordedEvent(t, rec), tt.prefix)
+			assert.True(t, found)
+			assert.LessOrEqual(t, len(note), 1024)
+			assert.Greater(t, len(note), 1000)
+			assert.True(t, utf8.ValidString(note))
+			assert.True(t, strings.HasSuffix(note, "é..."))
 		})
 	}
 }
