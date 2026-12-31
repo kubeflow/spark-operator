@@ -28,12 +28,14 @@ import (
 	_ "time/tzdata"
 
 	"github.com/robfig/cron/v3"
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	utilerrors "k8s.io/apimachinery/pkg/util/errors"
 	"k8s.io/client-go/tools/events"
 	"k8s.io/utils/clock"
 	"k8s.io/utils/ptr"
@@ -105,7 +107,7 @@ func NewReconciler(
 	}
 }
 
-// +kubebuilder:rbac:groups=sparkoperator.k8s.io,resources=sparkapplications,verbs=create;list;delete
+// +kubebuilder:rbac:groups=sparkoperator.k8s.io,resources=sparkapplications,verbs=create;get;list;delete
 // +kubebuilder:rbac:groups=sparkoperator.k8s.io,resources=scheduledsparkapplications,verbs=get;list;watch
 // +kubebuilder:rbac:groups=sparkoperator.k8s.io,resources=scheduledsparkapplications/status,verbs=update
 // +kubebuilder:rbac:groups=sparkoperator.k8s.io,resources=scheduledsparkapplications/finalizers,verbs=update
@@ -210,28 +212,50 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 			return ctrl.Result{RequeueAfter: nextRunTime.Sub(now)}, nil
 		}
 
-		ok, err := r.shouldStartNextRun(scheduledApp)
+		// The run can exist already, if the status was not saved after it was started.
+		app, err := r.getRun(ctx, scheduledApp, nextRunTime.Time)
 		if err != nil {
 			return ctrl.Result{}, err
 		}
-		if !ok {
+		if app != nil && !isStartedBy(app, scheduledApp) {
+			// The name of this run is taken by something else. Skip the run, because waiting for the name would block all later runs.
+			scheduledApp.Status.NextRun = metav1.NewTime(schedule.Next(now))
+			if err := r.updateScheduledSparkApplicationStatus(ctx, oldScheduledApp, scheduledApp); err != nil {
+				return ctrl.Result{}, err
+			}
+			logger.Info("Skipped a run of ScheduledSparkApplication because its name is taken", "name", scheduledApp.Name, "namespace", scheduledApp.Namespace, "run", app.Name)
+			r.recorder.Eventf(scheduledApp, app, corev1.EventTypeWarning, common.EventScheduledSparkApplicationRunSkipped, "Reconcile",
+				"Skipped the run scheduled for %s: SparkApplication %s exists already and was not started by this schedule",
+				nextRunTime.UTC().Format(time.RFC3339), app.Name)
 			return ctrl.Result{RequeueAfter: schedule.Next(now).Sub(now)}, nil
 		}
+		lastRunTime := metav1.NewTime(now)
+		if app != nil {
+			lastRunTime = app.CreationTimestamp
+		} else {
+			ok, err := r.shouldStartNextRun(scheduledApp)
+			if err != nil {
+				return ctrl.Result{}, err
+			}
+			if !ok {
+				return ctrl.Result{RequeueAfter: schedule.Next(now).Sub(now)}, nil
+			}
 
-		logger.Info("Next run of ScheduledSparkApplication is due", "name", scheduledApp.Name, "namespace", scheduledApp.Namespace)
-		app, err := r.startNextRun(scheduledApp, now)
-		if err != nil {
-			logger.Error(err, "Failed to start next run for ScheduledSparkApplication", "name", scheduledApp.Name, "namespace", scheduledApp.Namespace)
-			return ctrl.Result{RequeueAfter: schedule.Next(now).Sub(now)}, err
+			logger.Info("Next run of ScheduledSparkApplication is due", "name", scheduledApp.Name, "namespace", scheduledApp.Namespace)
+			app, err = r.startNextRun(scheduledApp, nextRunTime.Time)
+			if err != nil {
+				logger.Error(err, "Failed to start next run for ScheduledSparkApplication", "name", scheduledApp.Name, "namespace", scheduledApp.Namespace)
+				return ctrl.Result{RequeueAfter: schedule.Next(now).Sub(now)}, err
+			}
 		}
 
-		scheduledApp.Status.LastRun = metav1.NewTime(now)
+		scheduledApp.Status.LastRun = lastRunTime
 		scheduledApp.Status.LastRunName = app.Name
 		scheduledApp.Status.NextRun = metav1.NewTime(schedule.Next(now))
-		if err = r.checkAndUpdatePastRuns(ctx, scheduledApp); err != nil {
-			return ctrl.Result{}, err
-		}
-		if err := r.updateScheduledSparkApplicationStatus(ctx, oldScheduledApp, scheduledApp); err != nil {
+		// The run has started, so save the status also when the past runs could not be cleaned up.
+		pastRunsErr := r.checkAndUpdatePastRuns(ctx, scheduledApp)
+		statusErr := r.updateScheduledSparkApplicationStatus(ctx, oldScheduledApp, scheduledApp)
+		if err := utilerrors.NewAggregate([]error{pastRunsErr, statusErr}); err != nil {
 			return ctrl.Result{}, err
 		}
 		return ctrl.Result{RequeueAfter: schedule.Next(now).Sub(now)}, nil
@@ -276,6 +300,30 @@ func (r *Reconciler) getScheduledSparkApplication(ctx context.Context, key types
 	return app, nil
 }
 
+// runName returns the name of the run that is scheduled for the given time. Starting
+// the same scheduled run a second time gives the same name, so the API server refuses it.
+func (r *Reconciler) runName(scheduledApp *v1beta2.ScheduledSparkApplication, scheduledTime time.Time) string {
+	return fmt.Sprintf("%s-%s", scheduledApp.Name, formatTimestamp(scheduledTime, r.options.TimestampPrecision))
+}
+
+// getRun returns the SparkApplication that has the name of the run scheduled for the given time, or nil.
+func (r *Reconciler) getRun(ctx context.Context, scheduledApp *v1beta2.ScheduledSparkApplication, scheduledTime time.Time) (*v1beta2.SparkApplication, error) {
+	app := &v1beta2.SparkApplication{}
+	key := types.NamespacedName{Namespace: scheduledApp.Namespace, Name: r.runName(scheduledApp, scheduledTime)}
+	if err := r.client.Get(ctx, key, app); err != nil {
+		return nil, client.IgnoreNotFound(err)
+	}
+	return app, nil
+}
+
+// isStartedBy returns true if the given SparkApplication is a run of the given ScheduledSparkApplication.
+// Scheduled runs have an owner reference without the controller flag.
+func isStartedBy(app *v1beta2.SparkApplication, scheduledApp *v1beta2.ScheduledSparkApplication) bool {
+	return slices.ContainsFunc(app.OwnerReferences, func(owner metav1.OwnerReference) bool {
+		return owner.UID == scheduledApp.UID
+	})
+}
+
 func (r *Reconciler) createSparkApplication(
 	scheduledApp *v1beta2.ScheduledSparkApplication,
 	t time.Time,
@@ -287,7 +335,7 @@ func (r *Reconciler) createSparkApplication(
 	labels[common.LabelScheduledSparkAppName] = scheduledApp.Name
 	app := &v1beta2.SparkApplication{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      fmt.Sprintf("%s-%s", scheduledApp.Name, formatTimestamp(t, r.options.TimestampPrecision)),
+			Name:      r.runName(scheduledApp, t),
 			Namespace: scheduledApp.Namespace,
 			Labels:    labels,
 			OwnerReferences: []metav1.OwnerReference{{
@@ -320,12 +368,8 @@ func (r *Reconciler) shouldStartNextRun(scheduledApp *v1beta2.ScheduledSparkAppl
 	case v1beta2.ConcurrencyAllow:
 		return true, nil
 	case v1beta2.ConcurrencyForbid:
-		// Scheduled runs have an owner reference without the controller flag.
-		isCurrentSchedule := func(owner metav1.OwnerReference) bool {
-			return owner.UID == scheduledApp.UID
-		}
 		for _, app := range apps {
-			if !r.hasLastRunFinished(app) && slices.ContainsFunc(app.OwnerReferences, isCurrentSchedule) {
+			if !r.hasLastRunFinished(app) && isStartedBy(app, scheduledApp) {
 				return false, nil
 			}
 		}
@@ -340,8 +384,8 @@ func (r *Reconciler) shouldStartNextRun(scheduledApp *v1beta2.ScheduledSparkAppl
 	return false, nil
 }
 
-func (r *Reconciler) startNextRun(scheduledApp *v1beta2.ScheduledSparkApplication, now time.Time) (*v1beta2.SparkApplication, error) {
-	app, err := r.createSparkApplication(scheduledApp, now)
+func (r *Reconciler) startNextRun(scheduledApp *v1beta2.ScheduledSparkApplication, scheduledTime time.Time) (*v1beta2.SparkApplication, error) {
+	app, err := r.createSparkApplication(scheduledApp, scheduledTime)
 	if err != nil {
 		return nil, err
 	}
@@ -384,6 +428,19 @@ func (r *Reconciler) checkAndUpdatePastRuns(ctx context.Context, scheduledApp *v
 		}
 	}
 
+	deleteRuns := func(apps []*v1beta2.SparkApplication) error {
+		for _, app := range apps {
+			// The run just recorded can be completed already. Keep it until its status is saved, or it would be started again.
+			if app.Name == scheduledApp.Status.LastRunName {
+				continue
+			}
+			if err := client.IgnoreNotFound(r.client.Delete(ctx, app, client.GracePeriodSeconds(0))); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+
 	historyLimit := 1
 	if scheduledApp.Spec.SuccessfulRunHistoryLimit != nil {
 		historyLimit = int(*scheduledApp.Spec.SuccessfulRunHistoryLimit)
@@ -394,10 +451,8 @@ func (r *Reconciler) checkAndUpdatePastRuns(ctx context.Context, scheduledApp *v
 	for _, app := range toKeep {
 		scheduledApp.Status.PastSuccessfulRunNames = append(scheduledApp.Status.PastSuccessfulRunNames, app.Name)
 	}
-	for _, app := range toDelete {
-		if err := client.IgnoreNotFound(r.client.Delete(ctx, app, client.GracePeriodSeconds(0))); err != nil {
-			return err
-		}
+	if err := deleteRuns(toDelete); err != nil {
+		return err
 	}
 
 	historyLimit = 1
@@ -409,10 +464,8 @@ func (r *Reconciler) checkAndUpdatePastRuns(ctx context.Context, scheduledApp *v
 	for _, app := range toKeep {
 		scheduledApp.Status.PastFailedRunNames = append(scheduledApp.Status.PastFailedRunNames, app.Name)
 	}
-	for _, app := range toDelete {
-		if err := client.IgnoreNotFound(r.client.Delete(ctx, app, client.GracePeriodSeconds(0))); err != nil {
-			return err
-		}
+	if err := deleteRuns(toDelete); err != nil {
+		return err
 	}
 
 	return nil
