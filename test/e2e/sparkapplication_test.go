@@ -21,6 +21,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -332,6 +333,8 @@ var _ = Describe("Example SparkApplication", func() {
 		BeforeEach(func() {
 			app = loadSparkApplication(filepath.Join("..", "..", "examples", "spark-pi-dynamic-allocation.yaml"), "spark-pi-dynamic-allocation")
 			Expect(app.Spec.DynamicAllocation).NotTo(BeNil())
+			Expect(app.Spec.DynamicAllocation.InitialExecutors).NotTo(BeNil())
+			Expect(app.Spec.DynamicAllocation.MinExecutors).NotTo(BeNil())
 			Expect(app.Spec.DynamicAllocation.MaxExecutors).NotTo(BeNil())
 
 			By("Creating SparkApplication")
@@ -368,6 +371,14 @@ var _ = Describe("Example SparkApplication", func() {
 
 			Expect(maxSeen).To(BeNumerically(">=", 1))
 			Expect(maxSeen).To(BeNumerically("<=", maxExecutors))
+
+			By("Checking the dynamic allocation settings the driver runs with")
+			// A static run with the example's single executor would also pass the checks above.
+			props := driverSparkProperties(ctx, app)
+			Expect(props).To(HaveKeyWithValue(common.SparkDynamicAllocationEnabled, "true"))
+			Expect(props).To(HaveKeyWithValue(common.SparkDynamicAllocationInitialExecutors, strconv.Itoa(int(*app.Spec.DynamicAllocation.InitialExecutors))))
+			Expect(props).To(HaveKeyWithValue(common.SparkDynamicAllocationMinExecutors, strconv.Itoa(int(*app.Spec.DynamicAllocation.MinExecutors))))
+			Expect(props).To(HaveKeyWithValue(common.SparkDynamicAllocationMaxExecutors, strconv.Itoa(maxExecutors)))
 
 			By("Checking out driver logs")
 			bytes, err := clientset.CoreV1().Pods(app.Namespace).GetLogs(util.GetDriverPodName(app), &corev1.PodLogOptions{}).Do(ctx).Raw()
@@ -871,4 +882,35 @@ func expectMemoryRequest(pod *corev1.Pod, containerName string, want resource.Qu
 	Expect(container).NotTo(BeNil(), "container %s in pod %s", containerName, pod.Name)
 	got := container.Resources.Requests.Memory()
 	Expect(got.Cmp(want)).To(BeZero(), "pod %s memory request %s, want %s", pod.Name, got.String(), want.String())
+}
+
+// driverSparkProperties returns the Spark properties that spark-submit wrote for the driver.
+// Spark mounts them from a ConfigMap at /opt/spark/conf/spark.properties in the driver pod.
+func driverSparkProperties(ctx context.Context, app *v1beta2.SparkApplication) map[string]string {
+	driverPod := &corev1.Pod{}
+	Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: app.Namespace, Name: util.GetDriverPodName(app)}, driverPod)).To(Succeed())
+
+	var configMapName string
+	for _, volume := range driverPod.Spec.Volumes {
+		if volume.Name == "spark-conf-volume-driver" && volume.ConfigMap != nil {
+			configMapName = volume.ConfigMap.Name
+		}
+	}
+	Expect(configMapName).NotTo(BeEmpty(), "the driver pod has no spark-conf-volume-driver ConfigMap volume")
+
+	configMap := &corev1.ConfigMap{}
+	Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: app.Namespace, Name: configMapName}, configMap)).To(Succeed())
+	Expect(configMap.Data).To(HaveKey("spark.properties"))
+
+	props := map[string]string{}
+	for _, line := range strings.Split(configMap.Data["spark.properties"], "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		if key, value, ok := strings.Cut(line, "="); ok {
+			props[key] = value
+		}
+	}
+	return props
 }
