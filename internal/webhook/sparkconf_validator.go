@@ -18,8 +18,17 @@ package webhook
 
 import (
 	"fmt"
+	"strconv"
+	"strings"
+
+	"k8s.io/apimachinery/pkg/util/validation/field"
 
 	"github.com/kubeflow/spark-operator/v2/pkg/common"
+)
+
+const (
+	minSparkUIPort = 1024
+	maxSparkUIPort = 65535
 )
 
 type SparkConfKeyDeniedError struct {
@@ -58,6 +67,26 @@ func validateSparkConf(sparkConf map[string]string, namespace string) error {
 				Message: fmt.Sprintf("must equal the application namespace %q, got %q", namespace, value),
 			}
 		}
+	}
+	return nil
+}
+
+// validateSparkUIPort checks spark.ui.port because the controller uses it as the web UI Service
+// target port, and as the Service port when sparkUIOptions is unset.
+func validateSparkUIPort(path *field.Path, sparkConf map[string]string) field.ErrorList {
+	value, ok := sparkConf[common.SparkUIPortKey]
+	if !ok {
+		return nil
+	}
+	path = path.Key(common.SparkUIPortKey)
+	// Spark trims surrounding whitespace from integer configuration values.
+	port, err := strconv.Atoi(strings.TrimSpace(value))
+	if err != nil {
+		return field.ErrorList{field.Invalid(path, value, "must be an integer")}
+	}
+	// Spark only binds the web UI to 1024-65535, or to a random port for 0, which the Service cannot target.
+	if port < minSparkUIPort || port > maxSparkUIPort {
+		return field.ErrorList{field.Invalid(path, value, fmt.Sprintf("must be between %d and %d, inclusive", minSparkUIPort, maxSparkUIPort))}
 	}
 	return nil
 }

@@ -232,6 +232,17 @@ func TestGetWebUITargetPort(t *testing.T) {
 			want: 4045,
 		},
 		{
+			name: "whitespace around the value is ignored",
+			app: func() *v1beta2.SparkApplication {
+				app := appBase.DeepCopy()
+				app.Spec.SparkConf = map[string]string{
+					common.SparkUIPortKey: " 4046 ",
+				}
+				return app
+			}(),
+			want: 4046,
+		},
+		{
 			name: "invalid value returns default",
 			app: func() *v1beta2.SparkApplication {
 				app := appBase.DeepCopy()
