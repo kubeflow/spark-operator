@@ -38,7 +38,6 @@ func GetServerSelectorLabels(conn *v1alpha1.SparkConnect) map[string]string {
 		common.LabelLaunchedBySparkOperator: "true",
 		common.LabelSparkConnectName:        conn.Name,
 		common.LabelSparkRole:               common.SparkRoleConnectServer,
-		common.LabelSparkVersion:            conn.Spec.SparkVersion,
 	}
 	return labels
 }

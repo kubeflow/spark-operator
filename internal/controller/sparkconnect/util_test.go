@@ -60,11 +60,11 @@ var _ = Describe("Util functions", func() {
 	Context("GetServerSelectorLabels", func() {
 		It("should return correct server selector labels", func() {
 			labels := GetServerSelectorLabels(conn)
-			Expect(labels).To(HaveLen(4))
+			Expect(labels).To(HaveLen(3))
 			Expect(labels).To(HaveKeyWithValue(common.LabelLaunchedBySparkOperator, "true"))
 			Expect(labels).To(HaveKeyWithValue(common.LabelSparkConnectName, "test-spark-connect"))
 			Expect(labels).To(HaveKeyWithValue(common.LabelSparkRole, common.SparkRoleConnectServer))
-			Expect(labels).To(HaveKeyWithValue(common.LabelSparkVersion, "4.0.0"))
+			Expect(labels).NotTo(HaveKey(common.LabelSparkVersion))
 		})
 	})
 

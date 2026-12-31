@@ -31,6 +31,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/utils/ptr"
@@ -156,6 +157,20 @@ var _ = Describe("mutateServerService", func() {
 			Expect(svc.Spec.Ports).To(HaveLen(1))
 			Expect(svc.Spec.Ports[0].Name).To(Equal("spark-connect-server"))
 		})
+
+		It("drops the Spark version from the selector of an existing service", func() {
+			selector := GetServerSelectorLabels(conn)
+			selector[common.LabelSparkVersion] = "3.5.0"
+			svc := &corev1.Service{
+				ObjectMeta: metav1.ObjectMeta{
+					Namespace:         conn.Namespace,
+					CreationTimestamp: metav1.Now(),
+				},
+				Spec: corev1.ServiceSpec{Selector: selector},
+			}
+			Expect(reconciler.mutateServerService(context.TODO(), conn, svc)).To(Succeed())
+			Expect(svc.Spec.Selector).To(Equal(GetServerSelectorLabels(conn)))
+		})
 	})
 })
 
@@ -195,6 +210,29 @@ var _ = Describe("mutateServerPod", func() {
 	AfterEach(func() {
 		Expect(os.Unsetenv(common.EnvKubernetesServiceHost)).NotTo(HaveOccurred())
 		Expect(os.Unsetenv(common.EnvKubernetesServicePort)).NotTo(HaveOccurred())
+	})
+
+	Context("when spec.sparkVersion changes after the server is created", func() {
+		It("keeps the server service selecting the server pod", func() {
+			pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: conn.Namespace}}
+			Expect(reconciler.mutateServerPod(context.TODO(), conn, pod)).To(Succeed())
+			svc := &corev1.Service{ObjectMeta: metav1.ObjectMeta{Namespace: conn.Namespace}}
+			Expect(reconciler.mutateServerService(context.TODO(), conn, svc)).To(Succeed())
+
+			// The API server stamps both objects on creation.
+			pod.CreationTimestamp = metav1.Now()
+			svc.CreationTimestamp = metav1.Now()
+
+			conn.Spec.SparkVersion = "4.0.1"
+			Expect(reconciler.mutateServerPod(context.TODO(), conn, pod)).To(Succeed())
+			Expect(reconciler.mutateServerService(context.TODO(), conn, svc)).To(Succeed())
+			Expect(labels.SelectorFromSet(svc.Spec.Selector).Matches(labels.Set(pod.Labels))).To(BeTrue())
+
+			// A server pod recreated for the new version is selected as well.
+			recreated := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: conn.Namespace}}
+			Expect(reconciler.mutateServerPod(context.TODO(), conn, recreated)).To(Succeed())
+			Expect(labels.SelectorFromSet(svc.Spec.Selector).Matches(labels.Set(recreated.Labels))).To(BeTrue())
+		})
 	})
 
 	Context("when creating a new server pod", func() {
