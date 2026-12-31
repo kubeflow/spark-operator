@@ -219,7 +219,9 @@ unit-test: setup-envtest ## Run unit tests.
 e2e-test: IMAGE_TAG=local
 e2e-test: envtest kind-load-image kind-load-kubectl-image kind-load-spark-image ## Run the e2e tests against a Kind k8s instance that is spun up.
 	@echo "Running e2e tests (deploy_method=$(DEPLOY_METHOD))..."
-	cd test/e2e && DEPLOY_METHOD=$(DEPLOY_METHOD) IMAGE_TAG=$(IMAGE_TAG) KUBECONFIG=$(KIND_KUBE_CONFIG) go test ./... -v -ginkgo.v -timeout 30m
+	cd test/e2e && DEPLOY_METHOD=$(DEPLOY_METHOD) IMAGE_TAG=$(IMAGE_TAG) KUBECONFIG=$(KIND_KUBE_CONFIG) \
+		SPARK_IMAGE=$(if $(filter file,$(origin SPARK_IMAGE)),,$(SPARK_IMAGE)) \
+		go test ./... -v -ginkgo.v -timeout 30m
 
 .PHONY: update-spark-version
 update-spark-version: ## Update managed Spark runtime references. Usage: make update-spark-version SPARK_VERSION=x.y.z
