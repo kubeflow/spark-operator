@@ -18,8 +18,12 @@ package sparkconnect
 
 import (
 	"context"
+	stderrors "errors"
 	"fmt"
 	"maps"
+	"path"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -52,8 +56,13 @@ import (
 
 const (
 	ExecutorPodTemplateFileName = "executor-pod-template.yaml"
+	serverPodReconcileFailed    = "ServerPodReconcileFailed"
+	serverUITargetAnnotation    = common.LabelAnnotationPrefix + "web-ui-target-port"
 
-	sparkConnectServerPort = 15002
+	sparkConnectServerPort       = 15002
+	sparkConnectDriverRPCPort    = 7078
+	sparkConnectBlockManagerPort = 7079
+	sparkConnectBindingPortKey   = "spark.connect.grpc.binding.port"
 
 	// sparkConnectServerProcessName is passed as $0 to the entrypoint shell so that
 	// shell diagnostics are attributed to a meaningful name.
@@ -241,14 +250,23 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (reconcile
 	}
 
 	if err := r.createOrUpdateConfigMap(ctx, conn); err != nil {
+		r.recordResourceFailure(conn, "ConfigMapReconcileFailed", "ConfigMap", GetConfigMapName(conn), err)
 		return reconcile.Result{}, err
 	}
 
-	if err := r.createOrUpdateServerPod(ctx, conn); err != nil {
+	pod, creating, err := r.createOrUpdateServerPod(ctx, conn)
+	if err != nil {
+		r.recordResourceFailure(conn, serverPodReconcileFailed, "server pod", GetServerPodName(conn), err)
+		if creating && !errors.IsAlreadyExists(err) {
+			if statusErr := r.markServerPodCreationFailed(ctx, old, conn); statusErr != nil && !errors.IsConflict(statusErr) {
+				err = stderrors.Join(err, fmt.Errorf("failed to update SparkConnect status: %w", statusErr))
+			}
+		}
 		return reconcile.Result{}, err
 	}
 
-	if err := r.createOrUpdateServerService(ctx, conn); err != nil {
+	if err := r.createOrUpdateServerService(ctx, conn, pod); err != nil {
+		r.recordResourceFailure(conn, "ServerServiceReconcileFailed", "server service", GetServerServiceName(conn), err)
 		return reconcile.Result{}, err
 	}
 
@@ -261,6 +279,26 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (reconcile
 	}
 
 	return reconcile.Result{}, nil
+}
+
+func (r *Reconciler) markServerPodCreationFailed(ctx context.Context, old, conn *v1alpha1.SparkConnect) error {
+	conn.Status.State = v1alpha1.SparkConnectStateNotReady
+	conn.Status.Server.PodIP = ""
+	meta.SetStatusCondition(&conn.Status.Conditions, metav1.Condition{
+		Type:               string(v1alpha1.SparkConnectConditionServerPodReady),
+		Status:             metav1.ConditionFalse,
+		Reason:             serverPodReconcileFailed,
+		Message:            "Could not create the server pod. See events and controller logs.",
+		ObservedGeneration: conn.Generation,
+	})
+	return r.persistSparkConnectStatus(ctx, old, conn)
+}
+
+func (r *Reconciler) recordResourceFailure(conn *v1alpha1.SparkConnect, reason, kind, name string, err error) {
+	if r.recorder != nil {
+		r.recorder.Eventf(conn, nil, corev1.EventTypeWarning, reason, "Reconcile",
+			"Could not reconcile %s %s (%s); see controller logs", kind, name, errors.ReasonForError(err))
+	}
 }
 
 // createOrUpdateConfigMap creates or updates the ConfigMap for the SparkConnect resource.
@@ -277,12 +315,12 @@ func (r *Reconciler) createOrUpdateConfigMap(ctx context.Context, conn *v1alpha1
 
 	_, err := controllerutil.CreateOrUpdate(ctx, r.client, cm, func() error {
 		if err := r.mutateConfigMap(ctx, conn, cm); err != nil {
-			return fmt.Errorf("failed to mutate configmap: %v", err)
+			return fmt.Errorf("failed to mutate configmap: %w", err)
 		}
 		return nil
 	})
 	if err != nil {
-		return fmt.Errorf("failed to create or update configmap: %v", err)
+		return fmt.Errorf("failed to create or update configmap: %w", err)
 	}
 
 	return nil
@@ -312,8 +350,8 @@ func (r *Reconciler) mutateConfigMap(_ context.Context, conn *v1alpha1.SparkConn
 	return nil
 }
 
-// createOrUpdateServerPod creates or updates the server pod for the SparkConnect resource.
-func (r *Reconciler) createOrUpdateServerPod(ctx context.Context, conn *v1alpha1.SparkConnect) error {
+// createOrUpdateServerPod returns the active pod and whether reconciliation attempted to create it.
+func (r *Reconciler) createOrUpdateServerPod(ctx context.Context, conn *v1alpha1.SparkConnect) (*corev1.Pod, bool, error) {
 	logger := ctrl.LoggerFrom(ctx)
 	logger.V(1).Info("Create or update server pod")
 
@@ -324,15 +362,17 @@ func (r *Reconciler) createOrUpdateServerPod(ctx context.Context, conn *v1alpha1
 		},
 	}
 
+	creating := false
 	_, err := controllerutil.CreateOrUpdate(ctx, r.client, pod, func() error {
+		creating = pod.ResourceVersion == ""
 		// Mutate server pod.
 		if err := r.mutateServerPod(ctx, conn, pod); err != nil {
-			return fmt.Errorf("failed to build server pod: %v", err)
+			return fmt.Errorf("failed to build server pod: %w", err)
 		}
 		return nil
 	})
 	if err != nil {
-		return fmt.Errorf("failed to create or update server pod: %v", err)
+		return nil, creating, fmt.Errorf("failed to create or update server pod: %w", err)
 	}
 
 	// Update SparkConnect status.
@@ -360,7 +400,7 @@ func (r *Reconciler) createOrUpdateServerPod(ctx context.Context, conn *v1alpha1
 	conn.Status.Server.PodName = pod.Name
 	conn.Status.Server.PodIP = pod.Status.PodIP
 
-	return nil
+	return pod, creating, nil
 }
 
 // mutateServerPod mutates the server pod for SparkConnect.
@@ -427,7 +467,15 @@ func (r *Reconciler) mutateServerPod(ctx context.Context, conn *v1alpha1.SparkCo
 			return fmt.Errorf("failed to build spark connection args: %v", err)
 		}
 		container.Args = args
-		setDefaultSparkConnectServerProbes(container)
+		grpcPort := r.serverPodPort(conn, sparkConnectBindingPortKey, sparkConnectServerPort)
+		uiPort := r.serverPodPort(conn, common.SparkUIPortKey, common.DefaultSparkWebUIPort)
+		if strings.EqualFold(conn.Spec.SparkConf["spark.ui.enabled"], "false") {
+			uiPort = 0
+		}
+		rpcPort := r.serverPodPort(conn, driverRPCPortKey, sparkConnectDriverRPCPort)
+		blockPort := r.serverPodPort(conn, driverBlockManagerPortKey, sparkConnectBlockManagerPort)
+		declareSparkConnectServerPorts(container, rpcPort, blockPort, uiPort, grpcPort)
+		setDefaultSparkConnectServerProbes(container, portOrDefault(grpcPort, sparkConnectServerPort))
 
 		// Setup environment variables.
 		container.Env = append(
@@ -507,20 +555,66 @@ func (r *Reconciler) mutateServerPod(ctx context.Context, conn *v1alpha1.SparkCo
 	return nil
 }
 
-func setDefaultSparkConnectServerProbes(container *corev1.Container) {
-	if container.StartupProbe == nil {
-		container.StartupProbe = newSparkConnectServerStartupProbe()
-	}
-	if container.ReadinessProbe == nil {
-		container.ReadinessProbe = newSparkConnectServerReadinessProbe()
+func declareSparkConnectServerPorts(container *corev1.Container, ports ...int32) {
+	for _, port := range ports {
+		if port == 0 {
+			continue
+		}
+		if hasTCPPort(container, port) {
+			continue
+		}
+		container.Ports = append(container.Ports, corev1.ContainerPort{ContainerPort: port, Protocol: corev1.ProtocolTCP})
 	}
 }
 
-func newSparkConnectServerStartupProbe() *corev1.Probe {
+func hasTCPPort(container *corev1.Container, port int32) bool {
+	return slices.ContainsFunc(container.Ports, func(existing corev1.ContainerPort) bool {
+		return existing.ContainerPort == port && (existing.Protocol == "" || existing.Protocol == corev1.ProtocolTCP)
+	})
+}
+
+func (r *Reconciler) serverPodPort(conn *v1alpha1.SparkConnect, key string, defaultPort int32) int32 {
+	value, present := conn.Spec.SparkConf[key]
+	if !present {
+		return defaultPort
+	}
+	port, err := parseServerPort(value)
+	if err != nil && r.recorder != nil && !strings.Contains(value, "$(") && !strings.Contains(value, "${") {
+		r.recorder.Eventf(conn, nil, corev1.EventTypeWarning, "InvalidServerPort", "CreateServerPod",
+			"Invalid spec.sparkConf[%s]: use a port between 1 and 65535 for fixed Service routing", key)
+	}
+	return port
+}
+
+func parseServerPort(value string) (int32, error) {
+	port, err := strconv.ParseUint(strings.TrimSpace(value), 10, 16)
+	if err != nil {
+		return 0, err
+	}
+	return int32(port), nil
+}
+
+func portOrDefault(port, fallback int32) int32 {
+	if port == 0 {
+		return fallback
+	}
+	return port
+}
+
+func setDefaultSparkConnectServerProbes(container *corev1.Container, grpcPort int32) {
+	if container.StartupProbe == nil {
+		container.StartupProbe = newSparkConnectServerStartupProbe(grpcPort)
+	}
+	if container.ReadinessProbe == nil {
+		container.ReadinessProbe = newSparkConnectServerReadinessProbe(grpcPort)
+	}
+}
+
+func newSparkConnectServerStartupProbe(grpcPort int32) *corev1.Probe {
 	return &corev1.Probe{
 		ProbeHandler: corev1.ProbeHandler{
 			TCPSocket: &corev1.TCPSocketAction{
-				Port: intstr.FromInt(sparkConnectServerPort),
+				Port: intstr.FromInt32(grpcPort),
 			},
 		},
 		InitialDelaySeconds: 5,
@@ -530,11 +624,11 @@ func newSparkConnectServerStartupProbe() *corev1.Probe {
 	}
 }
 
-func newSparkConnectServerReadinessProbe() *corev1.Probe {
+func newSparkConnectServerReadinessProbe(grpcPort int32) *corev1.Probe {
 	return &corev1.Probe{
 		ProbeHandler: corev1.ProbeHandler{
 			TCPSocket: &corev1.TCPSocketAction{
-				Port: intstr.FromInt(sparkConnectServerPort),
+				Port: intstr.FromInt32(grpcPort),
 			},
 		},
 		PeriodSeconds:    10,
@@ -544,7 +638,7 @@ func newSparkConnectServerReadinessProbe() *corev1.Probe {
 }
 
 // createOrUpdateServerService creates or updates the server service for the SparkConnect resource.
-func (r *Reconciler) createOrUpdateServerService(ctx context.Context, conn *v1alpha1.SparkConnect) error {
+func (r *Reconciler) createOrUpdateServerService(ctx context.Context, conn *v1alpha1.SparkConnect, pod *corev1.Pod) error {
 	logger := ctrl.LoggerFrom(ctx)
 
 	// Use the service specified in the server spec if provided.
@@ -558,13 +652,13 @@ func (r *Reconciler) createOrUpdateServerService(ctx context.Context, conn *v1al
 
 	// Create or update server service.
 	opResult, err := controllerutil.CreateOrUpdate(ctx, r.client, svc, func() error {
-		if err := r.mutateServerService(ctx, conn, svc); err != nil {
-			return fmt.Errorf("failed to mutate server service: %v", err)
+		if err := r.mutateServerService(ctx, conn, svc, pod); err != nil {
+			return fmt.Errorf("failed to mutate server service: %w", err)
 		}
 		return nil
 	})
 	if err != nil {
-		return fmt.Errorf("failed to create or update server service: %v", err)
+		return fmt.Errorf("failed to create or update server service: %w", err)
 	}
 	switch opResult {
 	case controllerutil.OperationResultCreated:
@@ -579,39 +673,230 @@ func (r *Reconciler) createOrUpdateServerService(ctx context.Context, conn *v1al
 	return nil
 }
 
+// serverPortConfig reads the arguments applied to the pod. A SparkConnect spec edit does not change a running pod.
+func serverPortConfig(container *corev1.Container) map[string]string {
+	if container == nil || len(container.Args) == 0 || !slices.Contains(container.Command, sparkConnectServerProcessName) {
+		return nil
+	}
+	conf := make(map[string]string)
+	for i := 0; i+1 < len(container.Args); i++ {
+		if container.Args[i] != "--conf" {
+			continue
+		}
+		i++
+		key, value, found := strings.Cut(container.Args[i], "=")
+		if !found {
+			continue
+		}
+		switch key {
+		case driverRPCPortKey, driverBlockManagerPortKey, sparkConnectBindingPortKey, common.SparkUIPortKey, "spark.ui.enabled":
+			conf[key] = value
+		}
+	}
+	return conf
+}
+
+// The operator adds default ports even when a template or mounted defaults suggest a different listener.
+func usesDefaultServerPort(container *corev1.Container, port, previous int32, conf map[string]string) bool {
+	if !hasTCPPort(container, port) {
+		return false
+	}
+	if hasTCPPort(container, previous) {
+		// A different listener may reuse the old target. Named template ports remain ambiguous.
+		reused := false
+		for _, key := range []string{driverRPCPortKey, driverBlockManagerPortKey, common.SparkUIPortKey, sparkConnectBindingPortKey} {
+			if key == common.SparkUIPortKey && strings.EqualFold(conf["spark.ui.enabled"], "false") {
+				continue
+			}
+			if listener, err := parseServerPort(conf[key]); err == nil && listener == previous {
+				reused = true
+				break
+			}
+		}
+		if !reused {
+			return false
+		}
+		for _, declared := range container.Ports {
+			if declared.ContainerPort == previous && declared.Name != "" && (declared.Protocol == "" || declared.Protocol == corev1.ProtocolTCP) {
+				return false
+			}
+		}
+	}
+	confDir := ""
+	for _, env := range container.Env {
+		if env.Name != common.EnvSparkConfDir {
+			continue
+		}
+		if env.ValueFrom != nil || strings.Contains(env.Value, "$(") {
+			// The effective directory may be any of the Pod's mounts.
+			if len(container.VolumeMounts) > 0 {
+				return false
+			}
+		} else if env.Value != "" {
+			confDir = path.Clean(env.Value)
+		}
+	}
+	for _, mount := range container.VolumeMounts {
+		dir := path.Clean(mount.MountPath)
+		if dir == confDir || path.Base(dir) == "spark-defaults.conf" || dir == common.DefaultSparkConfDir || dir == "/opt/spark/conf" {
+			return false
+		}
+	}
+	if port == common.DefaultSparkWebUIPort {
+		return true
+	}
+	probe := container.ReadinessProbe
+	return probe != nil && probe.TCPSocket != nil && probe.TCPSocket.Port == intstr.FromInt32(port)
+}
+
+// An unresolved named target keeps the Service port and its nodePort without routing UI traffic to another listener.
+func disabledUITarget(pod *corev1.Pod) intstr.IntOrString {
+	names := make(map[string]bool)
+	for _, containers := range [][]corev1.Container{pod.Spec.Containers, pod.Spec.InitContainers} {
+		for _, container := range containers {
+			for _, port := range container.Ports {
+				names[port.Name] = true
+			}
+		}
+	}
+	for i := 0; ; i++ {
+		name := "ui-off-" + strconv.Itoa(i)
+		if !names[name] {
+			return intstr.FromString(name)
+		}
+	}
+}
+
+func updateServerUITarget(svc *corev1.Service, pod *corev1.Pod, container *corev1.Container, conf map[string]string) {
+	managed := svc.Annotations[serverUITargetAnnotation]
+	if managed == "" {
+		return
+	}
+	for i := range svc.Spec.Ports {
+		port := &svc.Spec.Ports[i]
+		if port.Name != "web-ui" || port.Port != common.DefaultSparkWebUIPort || (port.Protocol != "" && port.Protocol != corev1.ProtocolTCP) {
+			continue
+		}
+		if managed != port.TargetPort.String() {
+			break
+		}
+		disabled := strings.EqualFold(conf["spark.ui.enabled"], "false")
+		if !disabled {
+			if value, present := conf[common.SparkUIPortKey]; present {
+				if target, err := parseServerPort(value); err == nil && target != 0 {
+					port.TargetPort = intstr.FromInt32(target)
+				}
+			} else if usesDefaultServerPort(container, port.Port, port.TargetPort.IntVal, conf) {
+				port.TargetPort = intstr.FromInt32(port.Port)
+			}
+		}
+		// A replacement Pod can claim the old name before its UI port is known.
+		if disabled || port.TargetPort.Type == intstr.String {
+			port.TargetPort = disabledUITarget(pod)
+		}
+		svc.Annotations[serverUITargetAnnotation] = port.TargetPort.String()
+		return
+	}
+	// A user removed or changed the port. Do not reclaim it on a later reconcile.
+	delete(svc.Annotations, serverUITargetAnnotation)
+}
+
+func updateServerServiceTargetPorts(svc *corev1.Service, pod *corev1.Pod) {
+	if pod == nil {
+		return
+	}
+	container := util.GetContainerByNameOrFirst(pod.Spec.Containers, common.SparkDriverContainerName)
+	conf := serverPortConfig(container)
+	if conf == nil {
+		return
+	}
+	updateServerUITarget(svc, pod, container, conf)
+	for i := range svc.Spec.Ports {
+		port := &svc.Spec.Ports[i]
+		var key string
+		switch {
+		case port.Name == "driver-rpc" && port.Port == sparkConnectDriverRPCPort:
+			key = driverRPCPortKey
+		case port.Name == "blockmanager" && port.Port == sparkConnectBlockManagerPort:
+			key = driverBlockManagerPortKey
+		case port.Name == "spark-connect-server" && port.Port == sparkConnectServerPort:
+			key = sparkConnectBindingPortKey
+		default:
+			continue
+		}
+		annotation := common.LabelAnnotationPrefix + port.Name + "-target-port"
+		if port.TargetPort.Type != intstr.Int || (port.Protocol != "" && port.Protocol != corev1.ProtocolTCP) {
+			delete(svc.Annotations, annotation)
+			continue
+		}
+		// Only restore targets we wrote and that have not since been edited.
+		if svc.Annotations[annotation] != port.TargetPort.String() {
+			delete(svc.Annotations, annotation)
+		}
+		value, present := conf[key]
+		if key == driverRPCPortKey || key == driverBlockManagerPortKey {
+			if !present || (port.TargetPort.IntVal != port.Port && svc.Annotations[annotation] == "") {
+				continue
+			}
+		}
+		target := port.Port
+		if present {
+			var err error
+			target, err = parseServerPort(value)
+			if err != nil || target == 0 {
+				continue
+			}
+		} else if svc.Annotations[annotation] == "" || !usesDefaultServerPort(container, port.Port, port.TargetPort.IntVal, conf) {
+			continue
+		}
+		if target == port.TargetPort.IntVal {
+			continue
+		}
+		port.TargetPort = intstr.FromInt32(target)
+		if target == port.Port {
+			delete(svc.Annotations, annotation)
+		} else {
+			metav1.SetMetaDataAnnotation(&svc.ObjectMeta, annotation, port.TargetPort.String())
+		}
+	}
+}
+
 // mutateServerService mutates the server service for the SparkConnect resource.
-func (r *Reconciler) mutateServerService(_ context.Context, conn *v1alpha1.SparkConnect, svc *corev1.Service) error {
-	if svc.CreationTimestamp.IsZero() {
+func (r *Reconciler) mutateServerService(_ context.Context, conn *v1alpha1.SparkConnect, svc *corev1.Service, pod *corev1.Pod) error {
+	newService := svc.CreationTimestamp.IsZero()
+	if newService {
 		svc.Spec.Ports = []corev1.ServicePort{
 			{
 				Name:        "driver-rpc",
-				Port:        7078,
-				TargetPort:  intstr.FromInt(7078),
+				Port:        sparkConnectDriverRPCPort,
+				TargetPort:  intstr.FromInt(sparkConnectDriverRPCPort),
 				Protocol:    corev1.ProtocolTCP,
 				AppProtocol: ptr.To("tcp"),
 			},
 			{
 				Name:        "blockmanager",
-				Port:        7079,
-				TargetPort:  intstr.FromInt(7079),
+				Port:        sparkConnectBlockManagerPort,
+				TargetPort:  intstr.FromInt(sparkConnectBlockManagerPort),
 				Protocol:    corev1.ProtocolTCP,
 				AppProtocol: ptr.To("tcp"),
 			},
 			{
 				Name:        "web-ui",
-				Port:        4040,
-				TargetPort:  intstr.FromInt(4040),
+				Port:        common.DefaultSparkWebUIPort,
+				TargetPort:  intstr.FromInt32(common.DefaultSparkWebUIPort),
 				Protocol:    corev1.ProtocolTCP,
 				AppProtocol: ptr.To("http"),
 			},
 			{
 				Name:        "spark-connect-server",
 				Port:        sparkConnectServerPort,
-				TargetPort:  intstr.FromInt(sparkConnectServerPort),
+				TargetPort:  intstr.FromInt32(sparkConnectServerPort),
 				Protocol:    corev1.ProtocolTCP,
 				AppProtocol: ptr.To("grpc"),
 			},
 		}
+
+		metav1.SetMetaDataAnnotation(&svc.ObjectMeta, serverUITargetAnnotation, strconv.Itoa(int(common.DefaultSparkWebUIPort)))
 
 		// Set pod label selector on server service.
 		if svc.Spec.Selector == nil {
@@ -620,6 +905,9 @@ func (r *Reconciler) mutateServerService(_ context.Context, conn *v1alpha1.Spark
 		for key, val := range GetServerSelectorLabels(conn) {
 			svc.Spec.Selector[key] = val
 		}
+	}
+	if newService || metav1.IsControlledBy(svc, conn) {
+		updateServerServiceTargetPorts(svc, pod)
 	}
 
 	// Set labels on server service.
@@ -640,11 +928,14 @@ func (r *Reconciler) mutateServerService(_ context.Context, conn *v1alpha1.Spark
 
 // updateSparkConnectStatus updates the status of the SparkConnect resource.
 func (r *Reconciler) updateSparkConnectStatus(ctx context.Context, old *v1alpha1.SparkConnect, conn *v1alpha1.SparkConnect) error {
-	logger := log.FromContext(ctx)
 	if err := r.updateExecutorStatus(ctx, conn); err != nil {
 		return fmt.Errorf("failed to update status: %v", err)
 	}
 
+	return r.persistSparkConnectStatus(ctx, old, conn)
+}
+
+func (r *Reconciler) persistSparkConnectStatus(ctx context.Context, old, conn *v1alpha1.SparkConnect) error {
 	// Skip updating if the status is not changed.
 	if equality.Semantic.DeepEqual(old.Status, conn.Status) {
 		return nil
@@ -654,7 +945,15 @@ func (r *Reconciler) updateSparkConnectStatus(ctx context.Context, old *v1alpha1
 	if err := r.client.Status().Update(ctx, conn); err != nil {
 		return err
 	}
-	logger.Info("Updated SparkConnect", "state", conn.Status.State, "executors", conn.Status.Executors)
+	if old.Status.State != conn.Status.State && r.recorder != nil {
+		switch conn.Status.State {
+		case v1alpha1.SparkConnectStateReady:
+			r.recorder.Eventf(conn, nil, corev1.EventTypeNormal, "ServerPodReady", "Reconcile", "Server pod %s is ready", conn.Status.Server.PodName)
+		case v1alpha1.SparkConnectStateNotReady:
+			r.recorder.Eventf(conn, nil, corev1.EventTypeNormal, "ServerPodNotReady", "Reconcile", "Server pod %s is not ready", GetServerPodName(conn))
+		}
+	}
+	log.FromContext(ctx).Info("Updated SparkConnect", "state", conn.Status.State, "executors", conn.Status.Executors)
 
 	return nil
 }
