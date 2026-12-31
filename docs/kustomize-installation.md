@@ -87,9 +87,9 @@ kubectl apply -f https://raw.githubusercontent.com/kubeflow/spark-operator/refs/
 
 ## Component Guide
 
-Four optional capabilities are shipped as standalone Kustomize directories
-under `config/`.  Enable them by adding them to the `resources` list in
-your overlay.
+To enable an optional component, add its directory under `config/` to the
+`resources` list in your overlay. For URL scheme validation, apply the
+dedicated overlay instead. It already includes `config/default`.
 
 ### Pod Disruption Budget (config/pdb)
 
@@ -164,6 +164,18 @@ resources:
 
 The ConfigMap name is fixed so that clients can find it, so enable it for only
 one Spark Operator installation per namespace.
+
+### URL Scheme Validation (config/overlays/url-scheme-validation)
+
+URL-scheme validation is opt-in and disabled in `config/default`. Apply the overlay to enable admission checks for declared application and dependency URLs:
+
+```bash
+kubectl apply -k config/overlays/url-scheme-validation --server-side
+```
+
+The overlay allows local paths but does not allow any remote schemes or hosts. Add `--allowed-url-schemes` and `--allowed-url-hosts` arguments in your own overlay if applications need remote URLs.
+
+This validation reduces SSRF risk, but it is not a complete defense. It does not inspect runtime traffic, prevent DNS rebinding, validate redirect destinations, or protect against a compromised allowed host. Use restricted egress, least-privilege identities, and trusted artifact sources with this feature. See the [URL scheme validation guide](website/user-guide/url-scheme-validation.md) for the full scope and configuration options.
 
 ### cert-manager Integration (config/certmanager)
 

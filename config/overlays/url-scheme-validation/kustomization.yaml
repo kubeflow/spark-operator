@@ -1,0 +1,36 @@
+# Copyright The Kubeflow Authors.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Opt-in overlay that enables URL-scheme validation for SparkApplication and
+# ScheduledSparkApplication fetch fields in kustomize-based deployments.
+#
+# Usage:
+#   kustomize build config/overlays/url-scheme-validation/ | kubectl apply --server-side -f -
+#
+# It builds on config/default and appends --enable-url-scheme-validation=true to
+# the webhook args. The flag defaults to false in the binary. This validation
+# reduces SSRF risk for declared fetch URLs, but it is not a complete defense.
+# Also enforce restricted egress and least-privilege identities.
+
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+resources:
+  - ../../default
+
+patches:
+  - path: enable-url-scheme-validation-patch.yaml
+    target:
+      kind: Deployment
+      name: spark-operator-webhook
