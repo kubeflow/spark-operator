@@ -27,6 +27,14 @@ tests:
       - hasDocuments:
           count: 0
 
+  - it: Should not fail if `prometheus.sparkPodMonitor` is not set
+    set:
+      prometheus:
+        sparkPodMonitor: null
+    asserts:
+      - hasDocuments:
+          count: 0
+
   - it: Should fail if the cluster does not support `monitoring.coreos.com/v1/PodMonitor`
     set:
       prometheus:
@@ -126,6 +134,44 @@ tests:
           path: spec.namespaceSelector
           value:
             any: true
+
+  - it: Should create one Spark driver pod monitor for all namespaces if `spark.jobNamespaces` is empty
+    capabilities:
+      apiVersions:
+        - monitoring.coreos.com/v1/PodMonitor
+    set:
+      spark:
+        jobNamespaces: []
+      prometheus:
+        sparkPodMonitor:
+          create: true
+    asserts:
+      - hasDocuments:
+          count: 1
+      - equal:
+          path: metadata.namespace
+          value: spark-operator
+      - equal:
+          path: spec.namespaceSelector
+          value:
+            any: true
+
+  - it: Should not create the Spark driver pod monitor if `spark.jobNamespaces` is empty and `spark.jobNamespaceSelector` is set
+    capabilities:
+      apiVersions:
+        - monitoring.coreos.com/v1/PodMonitor
+    set:
+      spark:
+        jobNamespaces: []
+        jobNamespaceSelector:
+          matchLabels:
+            spark: enabled
+      prometheus:
+        sparkPodMonitor:
+          create: true
+    asserts:
+      - hasDocuments:
+          count: 0
 
   - it: Should use the specified labels, paths and podMetricsEndpoint
     capabilities:

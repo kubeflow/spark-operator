@@ -14,12 +14,13 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */ -}}
 
-{{- if .Values.prometheus.sparkPodMonitor.create }}
+{{- $sparkPodMonitor := .Values.prometheus.sparkPodMonitor | default dict }}
+{{- if $sparkPodMonitor.create }}
 {{- if not (.Capabilities.APIVersions.Has "monitoring.coreos.com/v1/PodMonitor") }}
 {{- fail "The cluster does not support the required API version `monitoring.coreos.com/v1` for `PodMonitor`. Install the Prometheus Operator `PodMonitor` CRD, or set `prometheus.sparkPodMonitor.create` to false." }}
 {{- end }}
 {{- $jobNamespaces := .Values.spark.jobNamespaces | default list }}
-{{- $allNamespaces := has "" $jobNamespaces }}
+{{- $allNamespaces := or (has "" $jobNamespaces) (and (empty $jobNamespaces) (not .Values.spark.jobNamespaceSelector)) }}
 {{- if $allNamespaces }}
 {{- $jobNamespaces = list (include "spark-operator.namespace" .) }}
 {{- end }}
@@ -33,7 +34,7 @@ metadata:
   namespace: {{ $jobNamespace }}
   labels:
     {{- include "spark-operator.labels" $ | nindent 4 }}
-    {{- with $.Values.prometheus.sparkPodMonitor.labels }}
+    {{- with $sparkPodMonitor.labels }}
     {{- toYaml . | nindent 4 }}
     {{- end }}
 spec:
@@ -46,11 +47,11 @@ spec:
       spark-role: driver
       sparkoperator.k8s.io/launched-by-spark-operator: "true"
   podMetricsEndpoints:
-  {{- range $path := $.Values.prometheus.sparkPodMonitor.paths }}
+  {{- range $path := $sparkPodMonitor.paths }}
   - port: spark-ui
     path: {{ $path | quote }}
-    scheme: {{ $.Values.prometheus.sparkPodMonitor.podMetricsEndpoint.scheme }}
-    interval: {{ $.Values.prometheus.sparkPodMonitor.podMetricsEndpoint.interval }}
+    scheme: {{ $sparkPodMonitor.podMetricsEndpoint.scheme }}
+    interval: {{ $sparkPodMonitor.podMetricsEndpoint.interval }}
     relabelings:
     - sourceLabels:
       - __metrics_path__
