@@ -101,14 +101,10 @@ func getWebUIServicePortName(app *v1beta2.SparkApplication) string {
 }
 
 func getWebUIServicePort(app *v1beta2.SparkApplication) (int32, error) {
-	if app.Spec.SparkUIOptions == nil {
-		return getWebUITargetPort(app)
+	if app.Spec.SparkUIOptions != nil && app.Spec.SparkUIOptions.ServicePort != nil {
+		return *app.Spec.SparkUIOptions.ServicePort, nil
 	}
-	port := app.Spec.SparkUIOptions.ServicePort
-	if port != nil {
-		return *port, nil
-	}
-	return common.DefaultSparkWebUIPort, nil
+	return getWebUITargetPort(app)
 }
 
 // getWebUITargetPort attempts to get the Spark web UI port from configuration property spark.ui.port

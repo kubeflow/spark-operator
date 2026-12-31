@@ -181,6 +181,19 @@ func TestGetWebUIServicePort(t *testing.T) {
 			want: 4041,
 		},
 		{
+			name: "port derived from spark conf when options set without servicePort",
+			app: func() *v1beta2.SparkApplication {
+				app := appBase.DeepCopy()
+				serviceType := corev1.ServiceTypeNodePort
+				app.Spec.SparkConf = map[string]string{
+					common.SparkUIPortKey: "4041",
+				}
+				app.Spec.SparkUIOptions = &v1beta2.SparkUIConfiguration{ServiceType: &serviceType}
+				return app
+			}(),
+			want: 4041,
+		},
+		{
 			name: "custom service port from options",
 			app: func() *v1beta2.SparkApplication {
 				app := appBase.DeepCopy()
@@ -297,6 +310,35 @@ func TestCreateWebUIService(t *testing.T) {
 			wantType:     corev1.ServiceTypeClusterIP,
 			wantLabels: map[string]string{
 				common.LabelSparkAppName:           "ui-default",
+				common.LabelCreatedBySparkOperator: "true",
+			},
+			wantAnnots: nil,
+		},
+		{
+			name: "options without servicePort fall back to spark conf port",
+			app: func() *v1beta2.SparkApplication {
+				serviceType := corev1.ServiceTypeNodePort
+				return &v1beta2.SparkApplication{
+					ObjectMeta: metav1.ObjectMeta{
+						Name:      "ui-options-no-port",
+						Namespace: "default",
+					},
+					Spec: v1beta2.SparkApplicationSpec{
+						SparkConf: map[string]string{
+							common.SparkUIPortKey: "4041",
+						},
+						SparkUIOptions: &v1beta2.SparkUIConfiguration{
+							ServiceType: &serviceType,
+						},
+					},
+				}
+			}(),
+			wantPort:     4041,
+			wantTarget:   4041,
+			wantPortName: common.DefaultSparkWebUIPortName,
+			wantType:     corev1.ServiceTypeNodePort,
+			wantLabels: map[string]string{
+				common.LabelSparkAppName:           "ui-options-no-port",
 				common.LabelCreatedBySparkOperator: "true",
 			},
 			wantAnnots: nil,
