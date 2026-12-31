@@ -418,6 +418,12 @@ func schema_spark_operator_v2_api_v1beta2_ApplicationState(ref common.ReferenceC
 							Format: "",
 						},
 					},
+					"exitException": {
+						SchemaProps: spec.SchemaProps{
+							Type:   []string{"string"},
+							Format: "",
+						},
+					},
 				},
 				Required: []string{"state"},
 			},

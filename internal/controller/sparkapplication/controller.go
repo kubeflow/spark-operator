@@ -1110,6 +1110,9 @@ func (r *Reconciler) updateDriverState(ctx context.Context, app *v1beta2.SparkAp
 			} else {
 				app.Status.AppState.ErrorMessage = "driver container status missing"
 			}
+			if exception := driverPod.Annotations["spark.exit-exception"]; exception != "" {
+				app.Status.AppState.ExitException = exception
+			}
 		}
 	}
 
@@ -1535,6 +1538,7 @@ func (r *Reconciler) resetSparkApplicationStatus(app *v1beta2.SparkApplication) 
 		status.SparkApplicationID = ""
 		status.TerminationTime = metav1.Time{}
 		status.AppState.ErrorMessage = ""
+		status.AppState.ExitException = ""
 		status.DriverInfo = v1beta2.DriverInfo{}
 		status.ExecutorState = nil
 	case v1beta2.ApplicationStateInvalidating:
@@ -1544,12 +1548,14 @@ func (r *Reconciler) resetSparkApplicationStatus(app *v1beta2.SparkApplication) 
 		status.LastSubmissionAttemptTime = metav1.Time{}
 		status.TerminationTime = metav1.Time{}
 		status.AppState.ErrorMessage = ""
+		status.AppState.ExitException = ""
 		status.DriverInfo = v1beta2.DriverInfo{}
 		status.ExecutorState = nil
 	case v1beta2.ApplicationStateSuspended:
 		status.SparkApplicationID = ""
 		status.TerminationTime = metav1.Time{}
 		status.AppState.ErrorMessage = ""
+		status.AppState.ExitException = ""
 		status.DriverInfo = v1beta2.DriverInfo{}
 		status.ExecutorState = nil
 	}

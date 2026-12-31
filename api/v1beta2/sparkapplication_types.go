@@ -379,8 +379,9 @@ const (
 
 // ApplicationState tells the current state of the application and an error message in case of failures.
 type ApplicationState struct {
-	State        ApplicationStateType `json:"state"`
-	ErrorMessage string               `json:"errorMessage,omitempty"`
+	State         ApplicationStateType `json:"state"`
+	ErrorMessage  string               `json:"errorMessage,omitempty"`
+	ExitException string               `json:"exitException,omitempty"`
 }
 
 // DriverState tells the current state of a spark driver.
