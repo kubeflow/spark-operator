@@ -224,10 +224,11 @@ var _ = Describe("mutateServerPod", func() {
 			// re-interpreted by the shell.
 			Expect(container.Args).To(ContainElement("spark.redaction.regex=" + redactionRegex))
 			Expect(container.Args).To(ContainElement(common.SparkDriverExtraJavaOptions + `=-Dmessage="hello world"`))
-			Expect(container.Args).NotTo(ContainElement(ContainSubstring("start-connect-server.sh")))
+			Expect(container.Args).NotTo(ContainElement(ContainSubstring("spark-submit")))
+			Expect(container.Args).NotTo(ContainElement(sparkConnectServerClass))
 		})
 
-		It("should start the server script with the generated options unchanged", func() {
+		It("should exec spark-submit with the generated options unchanged", func() {
 			conn.Spec.SparkConf = map[string]string{
 				"spark.redaction.regex":          "(?i)secret|password|token|access[.]key",
 				"spark.driver.extraJavaOptions":  `-Dmessage="hello world" -Dquote='value'`,
@@ -244,18 +245,19 @@ var _ = Describe("mutateServerPod", func() {
 			Expect(pod.Spec.Containers).NotTo(BeEmpty())
 			container := pod.Spec.Containers[0]
 
-			// Stand in for the Spark image with a script that reports the arguments
-			// it actually receives, NUL separated so that values containing spaces
-			// and newlines remain distinguishable.
+			// Stand in for the Spark image with a spark-submit that reports the
+			// arguments it actually receives, NUL separated so that values containing
+			// spaces and newlines remain distinguishable, followed by the API mode it
+			// was started with.
 			sparkHome, err := os.MkdirTemp("", "spark-home")
 			Expect(err).NotTo(HaveOccurred())
 			DeferCleanup(func() {
 				Expect(os.RemoveAll(sparkHome)).To(Succeed())
 			})
-			Expect(os.MkdirAll(filepath.Join(sparkHome, "sbin"), 0o755)).To(Succeed())
+			Expect(os.MkdirAll(filepath.Join(sparkHome, "bin"), 0o755)).To(Succeed())
 			Expect(os.WriteFile(
-				filepath.Join(sparkHome, "sbin", "start-connect-server.sh"),
-				[]byte("#!/usr/bin/env bash\nprintf '%s\\0' \"$@\"\n"),
+				filepath.Join(sparkHome, "bin", "spark-submit"),
+				[]byte("#!/usr/bin/env bash\nprintf '%s\\0' \"$@\" \"SPARK_CONNECT_MODE=${SPARK_CONNECT_MODE}\"\n"),
 				0o755,
 			)).To(Succeed())
 
@@ -266,16 +268,19 @@ var _ = Describe("mutateServerPod", func() {
 			} {
 				argv := append(append([]string{}, container.Command[1:]...), container.Args...)
 				cmd := exec.Command(container.Command[0], argv...)
-				cmd.Env = append(os.Environ(), "SPARK_HOME="+sparkHome, "POD_IP="+podIP)
+				// SPARK_CONNECT_MODE=1 is what a Spark Connect distribution sets by
+				// default; the entrypoint must override it so the server is launched
+				// in classic mode.
+				cmd.Env = append(os.Environ(), "SPARK_HOME="+sparkHome, "POD_IP="+podIP, "SPARK_CONNECT_MODE=1")
 
 				output, err := cmd.Output()
 				Expect(err).NotTo(HaveOccurred())
 
 				received := strings.Split(strings.TrimSuffix(string(output), "\x00"), "\x00")
-				Expect(received).To(
-					Equal(append(append([]string{}, container.Args...), "--conf", "spark.driver.host="+driverHost)),
-					"POD_IP=%s", podIP,
-				)
+				expected := []string{"--class", sparkConnectServerClass, "--name", "Spark Connect server"}
+				expected = append(expected, container.Args...)
+				expected = append(expected, "--conf", "spark.driver.host="+driverHost, "SPARK_CONNECT_MODE=0")
+				Expect(received).To(Equal(expected), "POD_IP=%s", podIP)
 			}
 		})
 
@@ -340,6 +345,53 @@ var _ = Describe("mutateServerPod", func() {
 			Expect(container.StartupProbe).To(Equal(startupProbe))
 			Expect(container.ReadinessProbe).To(Equal(readinessProbe))
 		})
+
+		It("should leave signal handling to the server JVM", func() {
+			pod := &corev1.Pod{
+				ObjectMeta: metav1.ObjectMeta{
+					Namespace: conn.Namespace,
+				},
+			}
+			Expect(reconciler.mutateServerPod(context.TODO(), conn, pod)).To(Succeed())
+
+			// spark-submit is exec'd, so the JVM is PID 1 and receives SIGTERM
+			// directly: no preStop hook, daemon-mode variable or grace period override.
+			container := pod.Spec.Containers[0]
+			Expect(container.Lifecycle).To(BeNil())
+			Expect(container.Env).To(ContainElement(HaveField("Name", "POD_IP")))
+			Expect(container.Env).NotTo(ContainElement(HaveField("Name", "SPARK_NO_DAEMONIZE")))
+			Expect(pod.Spec.TerminationGracePeriodSeconds).To(BeNil())
+		})
+
+		It("should preserve the lifecycle hooks specified in the server pod template", func() {
+			lifecycle := &corev1.Lifecycle{
+				PostStart: &corev1.LifecycleHandler{
+					Exec: &corev1.ExecAction{Command: []string{"sh", "-c", "echo started"}},
+				},
+				PreStop: &corev1.LifecycleHandler{
+					Exec: &corev1.ExecAction{Command: []string{"sh", "-c", "echo stopping"}},
+				},
+			}
+			conn.Spec.Server.Template = &corev1.PodTemplateSpec{
+				Spec: corev1.PodSpec{
+					Containers: []corev1.Container{
+						{
+							Name:      common.SparkDriverContainerName,
+							Image:     image,
+							Lifecycle: lifecycle,
+						},
+					},
+				},
+			}
+			pod := &corev1.Pod{
+				ObjectMeta: metav1.ObjectMeta{
+					Namespace: conn.Namespace,
+				},
+			}
+			Expect(reconciler.mutateServerPod(context.TODO(), conn, pod)).To(Succeed())
+			Expect(pod.Spec.Containers[0].Lifecycle).To(Equal(lifecycle))
+		})
+
 		It("should not set a service account when none is configured", func() {
 			pod := &corev1.Pod{
 				ObjectMeta: metav1.ObjectMeta{

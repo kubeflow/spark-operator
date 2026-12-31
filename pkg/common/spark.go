@@ -330,9 +330,6 @@ const (
 	// EnvHadoopConfDir is the environment variable to add to the driver and executor Pods that point
 	// to the directory where the Hadoop ConfigMap is mounted.
 	EnvHadoopConfDir = "HADOOP_CONF_DIR"
-
-	// EnvSparkNoDaemonize is the environment variable to run the proposed command in the foreground.
-	EnvSparkNoDaemonize = "SPARK_NO_DAEMONIZE"
 )
 
 const (

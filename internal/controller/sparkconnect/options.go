@@ -45,8 +45,8 @@ func buildStartConnectServerArgs(conn *v1alpha1.SparkConnect) ([]string, error) 
 		dynamicAllocationOption,
 	}
 
-	// The server script path is part of the container entrypoint, so the
-	// arguments built here contain only the options passed to that script.
+	// spark-submit and the server class are part of the container entrypoint, so
+	// the arguments built here contain only the options passed to spark-submit.
 	var args []string
 
 	for _, optionFunc := range optionFuncs {
