@@ -139,11 +139,17 @@ func ShouldRetry(app *v1beta2.SparkApplication) bool {
 
 func TimeUntilNextRetryDue(app *v1beta2.SparkApplication) (time.Duration, error) {
 	var retryInterval *int64
+	lastAttemptTime := app.Status.LastSubmissionAttemptTime
 	switch app.Status.AppState.State {
 	case v1beta2.ApplicationStateFailedSubmission:
 		retryInterval = app.Spec.RestartPolicy.OnSubmissionFailureRetryInterval
 	case v1beta2.ApplicationStateFailing:
 		retryInterval = app.Spec.RestartPolicy.OnFailureRetryInterval
+		// Count from the end of the run, or a run longer than the interval is retried with no delay.
+		// A termination time older than the submission belongs to an earlier run.
+		if app.Status.TerminationTime.After(lastAttemptTime.Time) {
+			lastAttemptTime = app.Status.TerminationTime
+		}
 	}
 	// The interval is normally defaulted by the mutating webhook, which does not run when
 	// the webhook is disabled. Fall back to the same default so the retry can proceed.
@@ -152,7 +158,6 @@ func TimeUntilNextRetryDue(app *v1beta2.SparkApplication) (time.Duration, error)
 	}
 
 	attemptsDone := app.Status.SubmissionAttempts
-	lastAttemptTime := app.Status.LastSubmissionAttemptTime
 	if retryInterval == nil || lastAttemptTime.IsZero() || attemptsDone <= 0 {
 		return -1, fmt.Errorf("invalid retry interval (%v), last attempt time (%v) or attemptsDone (%v)", retryInterval, lastAttemptTime, attemptsDone)
 	}

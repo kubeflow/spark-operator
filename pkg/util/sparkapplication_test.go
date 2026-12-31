@@ -692,6 +692,38 @@ var _ = Describe("TimeUntilNextRetryDue", func() {
 		})
 	})
 
+	Context("termination time is set", func() {
+		It("Should wait from the end of the run when it ran longer than the interval", func() {
+			app := newApp(v1beta2.ApplicationStateFailing, 2, time.Now().Add(-time.Hour))
+			app.Status.TerminationTime = metav1.NewTime(time.Now().Add(-5 * time.Second))
+			app.Spec.RestartPolicy.OnFailureRetryInterval = ptr.To[int64](10)
+
+			got, err := util.TimeUntilNextRetryDue(app)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(got).To(BeNumerically("~", 15*time.Second, time.Second))
+		})
+
+		It("Should ignore a termination time left over from an earlier run", func() {
+			app := newApp(v1beta2.ApplicationStateFailing, 1, time.Now())
+			app.Status.TerminationTime = metav1.NewTime(time.Now().Add(-time.Hour))
+			app.Spec.RestartPolicy.OnFailureRetryInterval = ptr.To[int64](10)
+
+			got, err := util.TimeUntilNextRetryDue(app)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(got).To(BeNumerically("~", 10*time.Second, time.Second))
+		})
+
+		It("Should still wait from the last attempt for a failed submission", func() {
+			app := newApp(v1beta2.ApplicationStateFailedSubmission, 1, time.Now().Add(-5*time.Second))
+			app.Status.TerminationTime = metav1.Now()
+			app.Spec.RestartPolicy.OnSubmissionFailureRetryInterval = ptr.To[int64](10)
+
+			got, err := util.TimeUntilNextRetryDue(app)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(got).To(BeNumerically("~", 5*time.Second, time.Second))
+		})
+	})
+
 	Context("status is incomplete", func() {
 		It("Should return an error when there is no last submission attempt time", func() {
 			app := newApp(v1beta2.ApplicationStateFailing, 1, time.Time{})

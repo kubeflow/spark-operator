@@ -1654,6 +1654,32 @@ var _ = Describe("SparkApplication Controller", func() {
 			Expect(app.Status.ExecutorState).To(BeEmpty())
 		})
 
+		It("Should stay in Failing until the retry interval has passed since the end of the run", func() {
+			By("Setting the termination time to now")
+			app := &v1beta2.SparkApplication{}
+			Expect(k8sClient.Get(ctx, key, app)).NotTo(HaveOccurred())
+			app.Status.TerminationTime = metav1.Now()
+			Expect(k8sClient.Status().Update(ctx, app)).To(Succeed())
+
+			By("Reconciling the failing SparkApplication")
+			reconciler := sparkapplication.NewReconciler(
+				nil,
+				k8sClient.Scheme(),
+				k8sClient,
+				events.NewFakeRecorder(3),
+				nil,
+				&sparkapplication.SparkSubmitter{},
+				sparkapplication.Options{Namespaces: []string{appNamespace}},
+			)
+			result, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(result.RequeueAfter).To(BeNumerically("~", 10*time.Second, 2*time.Second))
+
+			By("Checking whether the SparkApplication is still Failing")
+			Expect(k8sClient.Get(ctx, key, app)).NotTo(HaveOccurred())
+			Expect(app.Status.AppState.State).To(Equal(v1beta2.ApplicationStateFailing))
+		})
+
 		It("Should delete existing driver and executor pods when transitioning to PendingRerun", func() {
 			By("Reconciling the failing SparkApplication")
 			reconciler := sparkapplication.NewReconciler(
@@ -1885,6 +1911,7 @@ var _ = Describe("SparkApplication Controller", func() {
 					Expect(k8sClient.Status().Update(ctx, app)).To(Succeed())
 
 					app.Status.AppState.State = v1beta2.ApplicationStateSuspending
+					app.Status.TerminationTime = metav1.Now()
 					Expect(k8sClient.Status().Update(ctx, app)).To(Succeed())
 				})
 				AfterEach(func() {
@@ -1913,6 +1940,7 @@ var _ = Describe("SparkApplication Controller", func() {
 					app := &v1beta2.SparkApplication{}
 					Expect(k8sClient.Get(ctx, key, app)).NotTo(HaveOccurred())
 					Expect(app.Status.AppState).To(BeEquivalentTo(v1beta2.ApplicationState{State: v1beta2.ApplicationStateSuspended}))
+					Expect(app.Status.TerminationTime).To(BeZero())
 				})
 			})
 		})
