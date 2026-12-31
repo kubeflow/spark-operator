@@ -1197,6 +1197,9 @@ func buildDriverPodTemplate(app *v1beta2.SparkApplication) *corev1.PodTemplateSp
 	}) {
 		template.OwnerReferences = append(template.OwnerReferences, ownerReference)
 	}
+	if schedulerName := util.GetDriverSchedulerName(app); schedulerName != "" {
+		template.Spec.SchedulerName = schedulerName
+	}
 	return template
 }
 
@@ -1214,6 +1217,10 @@ func buildExecutorPodTemplate(app *v1beta2.SparkApplication) *corev1.PodTemplate
 		}
 	} else {
 		template = template.DeepCopy()
+	}
+
+	if schedulerName := util.GetExecutorSchedulerName(app); schedulerName != "" {
+		template.Spec.SchedulerName = schedulerName
 	}
 
 	// Executor pods are controlled by the driver pod (Spark sets the controller
