@@ -547,8 +547,9 @@ func newSparkConnectServerReadinessProbe() *corev1.Probe {
 func (r *Reconciler) createOrUpdateServerService(ctx context.Context, conn *v1alpha1.SparkConnect) error {
 	logger := ctrl.LoggerFrom(ctx)
 
-	// Use the service specified in the server spec if provided.
-	svc := conn.Spec.Server.Service
+	// Deep copy the service spec so CreateOrUpdate and mutateServerService do not
+	// write mutations or live cluster fields back into conn.Spec.Server.Service.
+	svc := conn.Spec.Server.Service.DeepCopy()
 	if svc == nil {
 		svc = &corev1.Service{}
 	}
