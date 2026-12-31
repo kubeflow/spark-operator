@@ -175,3 +175,45 @@ func TestValidateResourceQuota(t *testing.T) {
 		})
 	}
 }
+
+func TestGetResourceListMemory(t *testing.T) {
+	app := &v1beta2.SparkApplication{
+		Spec: v1beta2.SparkApplicationSpec{
+			Type: v1beta2.SparkApplicationTypePython,
+			Driver: v1beta2.DriverSpec{
+				SparkPodSpec: v1beta2.SparkPodSpec{
+					Memory: ptr.To("512m"),
+				},
+			},
+			Executor: v1beta2.ExecutorSpec{
+				SparkPodSpec: v1beta2.SparkPodSpec{
+					Memory: ptr.To("512m"),
+				},
+				Instances: ptr.To[int32](2),
+			},
+		},
+	}
+
+	resourceList, err := getResourceList(app)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	// Each pod asks for 512Mi plus the 384Mi minimum overhead, and there are three pods.
+	// Memory requests and limits are the same for Spark pods, so every key gets the same value.
+	expected := resource.MustParse("2688Mi")
+	for _, name := range []corev1.ResourceName{
+		corev1.ResourceMemory,
+		corev1.ResourceRequestsMemory,
+		corev1.ResourceLimitsMemory,
+	} {
+		got, ok := resourceList[name]
+		if !ok {
+			t.Errorf("%s: missing from the resource list", name)
+			continue
+		}
+		if got.Cmp(expected) != 0 {
+			t.Errorf("%s: expected %s, got %s", name, expected.String(), got.String())
+		}
+	}
+}
