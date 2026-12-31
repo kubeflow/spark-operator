@@ -181,11 +181,22 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		return ctrl.Result{}, nil
 	}
 
+	now := r.clock.Now()
+	nextRunTime := schedule.Next(now)
+	if nextRunTime.IsZero() {
+		// robfig/cron searches five years ahead. Leap days can be eight years apart across a century.
+		nextRunTime = schedule.Next(now.AddDate(5, 0, 0))
+	}
+	if nextRunTime.IsZero() {
+		scheduledApp.Status.ScheduleState = v1beta2.ScheduleStateFailedValidation
+		scheduledApp.Status.Reason = fmt.Sprintf("No next run found for schedule %q", scheduledApp.Spec.Schedule)
+		return ctrl.Result{}, r.updateScheduledSparkApplicationStatus(ctx, oldScheduledApp, scheduledApp)
+	}
+
+	oldNextRunTime := scheduledApp.Status.NextRun.Time
+	result := ctrl.Result{RequeueAfter: nextRunTime.Sub(now)}
 	switch scheduledApp.Status.ScheduleState {
 	case v1beta2.ScheduleStateNew, v1beta2.ScheduleStateFailedValidation:
-		now := r.clock.Now()
-		oldNextRunTime := scheduledApp.Status.NextRun.Time
-		nextRunTime := schedule.Next(now)
 		if oldNextRunTime.IsZero() || nextRunTime.Before(oldNextRunTime) || scheduledApp.Status.ScheduleState == v1beta2.ScheduleStateFailedValidation {
 			scheduledApp.Status.NextRun = metav1.NewTime(nextRunTime)
 		}
@@ -194,20 +205,18 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		if err := r.updateScheduledSparkApplicationStatus(ctx, oldScheduledApp, scheduledApp); err != nil {
 			return ctrl.Result{}, err
 		}
-		return ctrl.Result{RequeueAfter: nextRunTime.Sub(now)}, nil
+		return result, nil
 	case v1beta2.ScheduleStateScheduled:
-		now := r.clock.Now()
-		nextRunTime := scheduledApp.Status.NextRun
-		if nextRunTime.IsZero() {
-			scheduledApp.Status.NextRun = metav1.NewTime(schedule.Next(now))
+		if oldNextRunTime.IsZero() {
+			scheduledApp.Status.NextRun = metav1.NewTime(nextRunTime)
 			if err := r.updateScheduledSparkApplicationStatus(ctx, oldScheduledApp, scheduledApp); err != nil {
 				return ctrl.Result{}, err
 			}
-			return ctrl.Result{RequeueAfter: schedule.Next(now).Sub(now)}, nil
+			return result, nil
 		}
 
-		if nextRunTime.After(now) {
-			return ctrl.Result{RequeueAfter: nextRunTime.Sub(now)}, nil
+		if oldNextRunTime.After(now) {
+			return ctrl.Result{RequeueAfter: oldNextRunTime.Sub(now)}, nil
 		}
 
 		ok, err := r.shouldStartNextRun(scheduledApp)
@@ -215,26 +224,26 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 			return ctrl.Result{}, err
 		}
 		if !ok {
-			return ctrl.Result{RequeueAfter: schedule.Next(now).Sub(now)}, nil
+			return result, nil
 		}
 
 		logger.Info("Next run of ScheduledSparkApplication is due", "name", scheduledApp.Name, "namespace", scheduledApp.Namespace)
 		app, err := r.startNextRun(scheduledApp, now)
 		if err != nil {
 			logger.Error(err, "Failed to start next run for ScheduledSparkApplication", "name", scheduledApp.Name, "namespace", scheduledApp.Namespace)
-			return ctrl.Result{RequeueAfter: schedule.Next(now).Sub(now)}, err
+			return result, err
 		}
 
 		scheduledApp.Status.LastRun = metav1.NewTime(now)
 		scheduledApp.Status.LastRunName = app.Name
-		scheduledApp.Status.NextRun = metav1.NewTime(schedule.Next(now))
+		scheduledApp.Status.NextRun = metav1.NewTime(nextRunTime)
 		if err = r.checkAndUpdatePastRuns(ctx, scheduledApp); err != nil {
 			return ctrl.Result{}, err
 		}
 		if err := r.updateScheduledSparkApplicationStatus(ctx, oldScheduledApp, scheduledApp); err != nil {
 			return ctrl.Result{}, err
 		}
-		return ctrl.Result{RequeueAfter: schedule.Next(now).Sub(now)}, nil
+		return result, nil
 	}
 
 	return ctrl.Result{}, nil
