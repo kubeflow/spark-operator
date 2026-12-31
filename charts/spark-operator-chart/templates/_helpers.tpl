@@ -40,6 +40,19 @@ If release name contains chart name it will be used as a full name.
 {{- end -}}
 {{- end -}}
 
+{{/* Keep the Service suffix and distinguish releases that share a truncated prefix. */}}
+{{- define "spark-operator.serviceName" -}}
+{{- $base := include "spark-operator.fullname" .root -}}
+{{- $name := printf "%s-%s" $base .suffix -}}
+{{- if le (len $name) 63 -}}
+{{- $name -}}
+{{- else -}}
+{{- $hash := sha256sum $name | trunc 8 -}}
+{{- $prefixLen := sub 63 (add (len .suffix) (len $hash) 2) | int -}}
+{{- printf "%s-%s-%s" (trunc $prefixLen $base | trimSuffix "-") $hash .suffix -}}
+{{- end -}}
+{{- end -}}
+
 {{/*
 Create chart name and version as used by the chart label.
 */}}

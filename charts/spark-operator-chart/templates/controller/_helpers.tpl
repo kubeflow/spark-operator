@@ -101,7 +101,7 @@ Create the name of the pod disruption budget to be used by controller
 Create the name of the service used by controller
 */}}
 {{- define "spark-operator.controller.serviceName" -}}
-{{ include "spark-operator.controller.name" . }}-svc
+{{- include "spark-operator.serviceName" (dict "root" . "suffix" "controller-svc") -}}
 {{- end -}}
 
 {{/*
