@@ -420,7 +420,7 @@ var _ = Describe("ScheduledSparkApplication stored in client mode before the upg
 var _ = Describe("ScheduledSparkApplication history cleanup", func() {
 	DescribeTable("keeps pruning when a run is removed between listing and deletion", func(ctx SpecContext, removed string) {
 		schedule := &v1beta2.ScheduledSparkApplication{
-			ObjectMeta: metav1.ObjectMeta{Name: "job", Namespace: "default"},
+			ObjectMeta: metav1.ObjectMeta{Name: "job", Namespace: "default", UID: "current"},
 			Spec: v1beta2.ScheduledSparkApplicationSpec{
 				SuccessfulRunHistoryLimit: ptr.To[int32](0),
 				FailedRunHistoryLimit:     ptr.To[int32](0),
@@ -435,6 +435,12 @@ var _ = Describe("ScheduledSparkApplication history cleanup", func() {
 				Name:      "completed",
 				Namespace: schedule.Namespace,
 				Labels:    map[string]string{common.LabelScheduledSparkAppName: schedule.Name},
+				OwnerReferences: []metav1.OwnerReference{{
+					APIVersion: v1beta2.SchemeGroupVersion.String(),
+					Kind:       "ScheduledSparkApplication",
+					Name:       schedule.Name,
+					UID:        schedule.UID,
+				}},
 			},
 			Status: v1beta2.SparkApplicationStatus{
 				AppState: v1beta2.ApplicationState{State: v1beta2.ApplicationStateCompleted},
@@ -473,13 +479,19 @@ var _ = Describe("ScheduledSparkApplication history cleanup", func() {
 
 	It("returns other errors from deleting a past run", func(ctx SpecContext) {
 		schedule := &v1beta2.ScheduledSparkApplication{
-			ObjectMeta: metav1.ObjectMeta{Name: "job", Namespace: "default"},
+			ObjectMeta: metav1.ObjectMeta{Name: "job", Namespace: "default", UID: "current"},
 			Spec:       v1beta2.ScheduledSparkApplicationSpec{SuccessfulRunHistoryLimit: ptr.To[int32](0)},
 		}
 		run := &v1beta2.SparkApplication{
 			ObjectMeta: metav1.ObjectMeta{
 				Name: "completed", Namespace: schedule.Namespace,
 				Labels: map[string]string{common.LabelScheduledSparkAppName: schedule.Name},
+				OwnerReferences: []metav1.OwnerReference{{
+					APIVersion: v1beta2.SchemeGroupVersion.String(),
+					Kind:       "ScheduledSparkApplication",
+					Name:       schedule.Name,
+					UID:        schedule.UID,
+				}},
 			},
 			Status: v1beta2.SparkApplicationStatus{
 				AppState: v1beta2.ApplicationState{State: v1beta2.ApplicationStateCompleted},
@@ -492,6 +504,104 @@ var _ = Describe("ScheduledSparkApplication history cleanup", func() {
 			}).Build()
 		r := &Reconciler{client: kubeClient}
 		Expect(r.checkAndUpdatePastRuns(ctx, schedule)).To(MatchError(deleteErr))
+	})
+
+	DescribeTable("ignores completed and failed runs not owned by the current schedule", func(ctx SpecContext, ownerUID types.UID) {
+		schedule := &v1beta2.ScheduledSparkApplication{
+			ObjectMeta: metav1.ObjectMeta{Name: "job", Namespace: "default", UID: "current"},
+			Spec: v1beta2.ScheduledSparkApplicationSpec{
+				SuccessfulRunHistoryLimit: ptr.To[int32](0),
+				FailedRunHistoryLimit:     ptr.To[int32](0),
+			},
+		}
+		newRun := func(name string, state v1beta2.ApplicationStateType, uid types.UID) *v1beta2.SparkApplication {
+			run := &v1beta2.SparkApplication{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      name,
+					Namespace: schedule.Namespace,
+					Labels:    map[string]string{common.LabelScheduledSparkAppName: schedule.Name},
+				},
+				Status: v1beta2.SparkApplicationStatus{
+					AppState: v1beta2.ApplicationState{State: state},
+				},
+			}
+			if uid != "" {
+				run.OwnerReferences = []metav1.OwnerReference{{
+					APIVersion: v1beta2.SchemeGroupVersion.String(),
+					Kind:       "ScheduledSparkApplication",
+					Name:       schedule.Name,
+					UID:        uid,
+				}}
+			}
+			return run
+		}
+		ownedCompleted := newRun("owned-completed", v1beta2.ApplicationStateCompleted, schedule.UID)
+		ownedFailed := newRun("owned-failed", v1beta2.ApplicationStateFailed, schedule.UID)
+		foreignCompleted := newRun("foreign-completed", v1beta2.ApplicationStateCompleted, ownerUID)
+		foreignFailed := newRun("foreign-failed", v1beta2.ApplicationStateFailed, ownerUID)
+
+		kubeClient := fake.NewClientBuilder().WithScheme(k8sClient.Scheme()).
+			WithObjects(ownedCompleted, ownedFailed, foreignCompleted, foreignFailed).Build()
+		r := &Reconciler{client: kubeClient}
+
+		Expect(r.checkAndUpdatePastRuns(ctx, schedule)).To(Succeed())
+		for _, run := range []*v1beta2.SparkApplication{ownedCompleted, ownedFailed} {
+			err := kubeClient.Get(ctx, client.ObjectKeyFromObject(run), &v1beta2.SparkApplication{})
+			Expect(errors.IsNotFound(err)).To(BeTrue())
+		}
+		for _, run := range []*v1beta2.SparkApplication{foreignCompleted, foreignFailed} {
+			Expect(kubeClient.Get(ctx, client.ObjectKeyFromObject(run), &v1beta2.SparkApplication{})).To(Succeed())
+		}
+		Expect(schedule.Status.PastSuccessfulRunNames).To(BeEmpty())
+		Expect(schedule.Status.PastFailedRunNames).To(BeEmpty())
+	},
+		Entry("without an owner", types.UID("")),
+		Entry("owned by a previous schedule with the same name", types.UID("previous")),
+	)
+
+	It("does not count runs from a previous schedule toward history limits", func(ctx SpecContext) {
+		now := time.Now()
+		schedule := &v1beta2.ScheduledSparkApplication{
+			ObjectMeta: metav1.ObjectMeta{Name: "job", Namespace: "default", UID: "current"},
+			Spec: v1beta2.ScheduledSparkApplicationSpec{
+				SuccessfulRunHistoryLimit: ptr.To[int32](1),
+				FailedRunHistoryLimit:     ptr.To[int32](1),
+			},
+		}
+		newRun := func(name string, state v1beta2.ApplicationStateType, uid types.UID, created time.Time) *v1beta2.SparkApplication {
+			return &v1beta2.SparkApplication{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:              name,
+					Namespace:         schedule.Namespace,
+					CreationTimestamp: metav1.NewTime(created),
+					Labels:            map[string]string{common.LabelScheduledSparkAppName: schedule.Name},
+					OwnerReferences: []metav1.OwnerReference{{
+						APIVersion: v1beta2.SchemeGroupVersion.String(),
+						Kind:       "ScheduledSparkApplication",
+						Name:       schedule.Name,
+						UID:        uid,
+					}},
+				},
+				Status: v1beta2.SparkApplicationStatus{
+					AppState: v1beta2.ApplicationState{State: state},
+				},
+			}
+		}
+		ownedCompleted := newRun("owned-completed", v1beta2.ApplicationStateCompleted, schedule.UID, now.Add(-time.Minute))
+		foreignCompleted := newRun("foreign-completed", v1beta2.ApplicationStateCompleted, "previous", now)
+		ownedFailed := newRun("owned-failed", v1beta2.ApplicationStateFailed, schedule.UID, now.Add(-time.Minute))
+		foreignFailed := newRun("foreign-failed", v1beta2.ApplicationStateFailed, "previous", now)
+
+		kubeClient := fake.NewClientBuilder().WithScheme(k8sClient.Scheme()).
+			WithObjects(ownedCompleted, foreignCompleted, ownedFailed, foreignFailed).Build()
+		r := &Reconciler{client: kubeClient}
+
+		Expect(r.checkAndUpdatePastRuns(ctx, schedule)).To(Succeed())
+		for _, run := range []*v1beta2.SparkApplication{ownedCompleted, foreignCompleted, ownedFailed, foreignFailed} {
+			Expect(kubeClient.Get(ctx, client.ObjectKeyFromObject(run), &v1beta2.SparkApplication{})).To(Succeed())
+		}
+		Expect(schedule.Status.PastSuccessfulRunNames).To(Equal([]string{"owned-completed"}))
+		Expect(schedule.Status.PastFailedRunNames).To(Equal([]string{"owned-failed"}))
 	})
 })
 
@@ -579,6 +689,42 @@ var _ = Describe("ScheduledSparkApplication concurrency policy", func() {
 			err = kubeClient.Get(ctx, client.ObjectKeyFromObject(newer), &v1beta2.SparkApplication{})
 			Expect(errors.IsNotFound(err)).To(BeTrue())
 			Expect(kubeClient.Get(ctx, client.ObjectKeyFromObject(older), &v1beta2.SparkApplication{})).To(Succeed())
+		})
+
+		DescribeTable("ignores a newer unfinished application with the same schedule label", func(ctx SpecContext, ownerUID types.UID) {
+			schedule.Spec.ConcurrencyPolicy = v1beta2.ConcurrencyReplace
+			if ownerUID == "" {
+				newer.OwnerReferences = nil
+			} else {
+				newer.OwnerReferences[0].UID = ownerUID
+			}
+			kubeClient := fake.NewClientBuilder().WithScheme(k8sClient.Scheme()).WithObjects(older, newer).Build()
+			r := &Reconciler{client: kubeClient}
+
+			allowed, err := r.shouldStartNextRun(schedule)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(allowed).To(BeTrue())
+
+			Expect(kubeClient.Get(ctx, client.ObjectKeyFromObject(newer), &v1beta2.SparkApplication{})).To(Succeed())
+			err = kubeClient.Get(ctx, client.ObjectKeyFromObject(older), &v1beta2.SparkApplication{})
+			Expect(errors.IsNotFound(err)).To(BeTrue())
+		},
+			Entry("without an owner", types.UID("")),
+			Entry("owned by a previous schedule with the same name", types.UID("previous")),
+		)
+
+		It("does not match an empty owner UID when the schedule UID is empty", func(ctx SpecContext) {
+			schedule.Spec.ConcurrencyPolicy = v1beta2.ConcurrencyReplace
+			schedule.UID = ""
+			newer.OwnerReferences[0].UID = ""
+			kubeClient := fake.NewClientBuilder().WithScheme(k8sClient.Scheme()).WithObjects(newer).Build()
+			r := &Reconciler{client: kubeClient}
+
+			allowed, err := r.shouldStartNextRun(schedule)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(allowed).To(BeTrue())
+
+			Expect(kubeClient.Get(ctx, client.ObjectKeyFromObject(newer), &v1beta2.SparkApplication{})).To(Succeed())
 		})
 	})
 })

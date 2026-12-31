@@ -312,6 +312,7 @@ func (r *Reconciler) shouldStartNextRun(scheduledApp *v1beta2.ScheduledSparkAppl
 	if err != nil {
 		return false, err
 	}
+	apps = filterOwnedSparkApplications(apps, scheduledApp)
 	if len(apps) == 0 {
 		return true, nil
 	}
@@ -320,12 +321,8 @@ func (r *Reconciler) shouldStartNextRun(scheduledApp *v1beta2.ScheduledSparkAppl
 	case v1beta2.ConcurrencyAllow:
 		return true, nil
 	case v1beta2.ConcurrencyForbid:
-		// Scheduled runs have an owner reference without the controller flag.
-		isCurrentSchedule := func(owner metav1.OwnerReference) bool {
-			return owner.UID == scheduledApp.UID
-		}
 		for _, app := range apps {
-			if !r.hasLastRunFinished(app) && slices.ContainsFunc(app.OwnerReferences, isCurrentSchedule) {
+			if !r.hasLastRunFinished(app) {
 				return false, nil
 			}
 		}
@@ -375,7 +372,7 @@ func (r *Reconciler) checkAndUpdatePastRuns(ctx context.Context, scheduledApp *v
 
 	var completedApps []*v1beta2.SparkApplication
 	var failedApps []*v1beta2.SparkApplication
-	for _, app := range apps {
+	for _, app := range filterOwnedSparkApplications(apps, scheduledApp) {
 		switch app.Status.AppState.State {
 		case v1beta2.ApplicationStateCompleted:
 			completedApps = append(completedApps, app)
@@ -442,6 +439,27 @@ func (r *Reconciler) listSparkApplications(app *v1beta2.ScheduledSparkApplicatio
 		apps = append(apps, &item)
 	}
 	return apps, nil
+}
+
+// isOwnedBySchedule reports whether app has an owner reference matching scheduledApp's UID.
+func isOwnedBySchedule(app *v1beta2.SparkApplication, scheduledApp *v1beta2.ScheduledSparkApplication) bool {
+	if scheduledApp.UID == "" {
+		return false
+	}
+	// Scheduled runs have an owner reference without the controller flag.
+	return slices.ContainsFunc(app.OwnerReferences, func(owner metav1.OwnerReference) bool {
+		return owner.UID == scheduledApp.UID
+	})
+}
+
+func filterOwnedSparkApplications(apps []*v1beta2.SparkApplication, scheduledApp *v1beta2.ScheduledSparkApplication) []*v1beta2.SparkApplication {
+	owned := make([]*v1beta2.SparkApplication, 0, len(apps))
+	for _, app := range apps {
+		if isOwnedBySchedule(app, scheduledApp) {
+			owned = append(owned, app)
+		}
+	}
+	return owned
 }
 
 // sortSparkApplicationsInPlace sorts the given slice of SparkApplication in place by the decreasing order of creation timestamp.
