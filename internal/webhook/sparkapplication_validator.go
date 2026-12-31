@@ -59,6 +59,7 @@ func (v *SparkApplicationValidator) ValidateCreate(ctx context.Context, app *v1b
 	if app == nil {
 		return nil, nil
 	}
+	warnings = deprecatedSpecWarnings(&app.Spec, field.NewPath("spec"))
 
 	logger := log.FromContext(ctx)
 	logger.Info("Validating SparkApplication create", "state", util.GetApplicationState(app))
@@ -80,7 +81,7 @@ func (v *SparkApplicationValidator) ValidateCreate(ctx context.Context, app *v1b
 		}
 	}
 
-	return nil, nil
+	return warnings, nil
 }
 
 // ValidateUpdate implements admission.Validator.
@@ -88,6 +89,7 @@ func (v *SparkApplicationValidator) ValidateUpdate(ctx context.Context, oldApp *
 	if oldApp == nil || newApp == nil {
 		return nil, nil
 	}
+	warnings = deprecatedSpecWarnings(&newApp.Spec, field.NewPath("spec"))
 
 	logger := log.FromContext(ctx)
 	logger.Info("Validating SparkApplication update", "state", util.GetApplicationState(newApp))
@@ -97,9 +99,10 @@ func (v *SparkApplicationValidator) ValidateUpdate(ctx context.Context, oldApp *
 		return nil, err
 	}
 
-	// Skip validating when spec does not change.
+	// Skip validating when spec does not change. The deprecation warnings are
+	// about fields that are still set, so they are returned either way.
 	if equality.Semantic.DeepEqual(oldApp.Spec, newApp.Spec) {
-		return nil, nil
+		return warnings, nil
 	}
 
 	if err := validateDeployMode(&newApp.Spec, field.NewPath("spec")); err != nil {
@@ -117,7 +120,7 @@ func (v *SparkApplicationValidator) ValidateUpdate(ctx context.Context, oldApp *
 		}
 	}
 
-	return nil, nil
+	return warnings, nil
 }
 
 // ValidateDelete implements admission.Validator.
