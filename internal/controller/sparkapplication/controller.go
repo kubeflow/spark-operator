@@ -654,6 +654,9 @@ func (r *Reconciler) reconcileSucceedingSparkApplication(ctx context.Context, re
 			if err := r.updateSparkApplicationStatus(ctx, old, app); err != nil {
 				return err
 			}
+			if app.Status.AppState.State == v1beta2.ApplicationStateCompleted {
+				r.recordSparkApplicationEvent(app)
+			}
 			return nil
 		},
 	)
@@ -703,6 +706,9 @@ func (r *Reconciler) reconcileFailingSparkApplication(ctx context.Context, req c
 			}
 			if err := r.updateSparkApplicationStatus(ctx, old, app); err != nil {
 				return err
+			}
+			if app.Status.AppState.State == v1beta2.ApplicationStateFailed {
+				r.recordSparkApplicationEvent(app)
 			}
 			return nil
 		},
