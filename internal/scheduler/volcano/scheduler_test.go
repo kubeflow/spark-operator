@@ -20,6 +20,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -32,6 +33,50 @@ import (
 	"github.com/kubeflow/spark-operator/v2/api/v1beta2"
 	"github.com/kubeflow/spark-operator/v2/pkg/util"
 )
+
+func TestScheduleReusedPodGroupQueue(t *testing.T) {
+	for _, tt := range []struct {
+		name        string
+		queue       *string
+		wantQueue   string
+		wantUpdates int
+	}{
+		{name: "switch to the requested queue", queue: ptr.To("planned"), wantQueue: "planned", wantUpdates: 1},
+		{name: "leave the existing queue when omitted", wantQueue: "namespace-default"},
+		{name: "leave the existing queue when empty", queue: ptr.To(""), wantQueue: "namespace-default"},
+		{name: "skip an update if already correct", queue: ptr.To("namespace-default"), wantQueue: "namespace-default"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			app := &v1beta2.SparkApplication{
+				ObjectMeta: metav1.ObjectMeta{Name: "spark-app", Namespace: "default"},
+				Spec: v1beta2.SparkApplicationSpec{
+					Mode:                  v1beta2.DeployModeCluster,
+					BatchSchedulerOptions: &v1beta2.BatchSchedulerConfiguration{Queue: tt.queue},
+				},
+			}
+			group := &v1beta1.PodGroup{
+				ObjectMeta: metav1.ObjectMeta{Name: getPodGroupName(app), Namespace: app.Namespace},
+				Spec:       v1beta1.PodGroupSpec{Queue: "namespace-default", MinMember: 1},
+			}
+			volcanoClient := fakevolcanoclientset.NewSimpleClientset(group)
+			scheduler := &Scheduler{volcanoClient: volcanoClient}
+
+			require.NoError(t, scheduler.Schedule(app))
+			stored, err := volcanoClient.SchedulingV1beta1().PodGroups(app.Namespace).Get(
+				t.Context(), group.Name, metav1.GetOptions{},
+			)
+			require.NoError(t, err)
+			assert.Equal(t, tt.wantQueue, stored.Spec.Queue)
+			updates := 0
+			for _, action := range volcanoClient.Actions() {
+				if action.Matches("update", "podgroups") {
+					updates++
+				}
+			}
+			assert.Equal(t, tt.wantUpdates, updates)
+		})
+	}
+}
 
 func TestSchedule(t *testing.T) {
 	testCases := []struct {
