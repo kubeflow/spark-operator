@@ -14,4 +14,4 @@ The JMX exporter exposes a HTTP server serving the metrics on the specified port
 "prometheus.io/path": "/metrics"
 ```
 
-A complete example `SparkApplication` specification with metric exporting to Prometheus enabled can be found [here](../examples/spark-pi-prometheus.yaml).   
+A complete example `SparkApplication` specification with metric exporting to Prometheus enabled can be found [here](../examples/spark-pi-prometheus.yaml). It does not use the image from this directory: its image is built as described in [Monitoring Spark Applications with Prometheus and JMX Exporter](../docs/website/user-guide/monitoring-with-jmx-and-prometheus.md), so its `jmxExporterJar` path differs from the path of the Java agent jar above.
