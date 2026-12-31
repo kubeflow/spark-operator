@@ -20,11 +20,14 @@ import (
 	"fmt"
 	"math"
 	"strconv"
+	"strings"
 
 	"github.com/kubeflow/spark-operator/v2/api/v1beta2"
 	"github.com/kubeflow/spark-operator/v2/pkg/common"
 	"github.com/kubeflow/spark-operator/v2/pkg/util"
 )
+
+const bytesPerMiB = 1 << 20
 
 func getMemoryOverheadFactor(app *v1beta2.SparkApplication) (float64, error) {
 	if app.Spec.MemoryOverheadFactor != nil {
@@ -89,23 +92,32 @@ func executorPysparkMemoryBytes(app *v1beta2.SparkApplication) (int64, error) {
 
 func sparkOffHeapMemoryBytes(app *v1beta2.SparkApplication) (int64, error) {
 	offHeapMemoryEnabled, found := app.Spec.SparkConf["spark.memory.offHeap.enabled"]
-	if !found || offHeapMemoryEnabled == "false" {
+	if !found || strings.EqualFold(strings.TrimSpace(offHeapMemoryEnabled), "false") {
 		return 0, nil
 	}
 	offHeapSize, found := app.Spec.SparkConf["spark.memory.offHeap.size"]
 	if !found {
 		return 0, nil
 	}
+	// Spark defaults spark.memory.offHeap.size to bytes, unlike spark.executor.pyspark.memory.
+	offHeapSize = strings.TrimSpace(offHeapSize)
+	if _, err := strconv.ParseInt(offHeapSize, 10, 64); err == nil {
+		offHeapSize += "b"
+	}
 	offHeapBytes, err := byteStringAsBytes(offHeapSize)
 	if err != nil {
 		return 0, err
+	}
+	// Spark requires a positive Int number of MiB when off-heap memory is enabled.
+	if offHeapBytes < bytesPerMiB || offHeapBytes/bytesPerMiB > math.MaxInt32 {
+		return 0, fmt.Errorf("spark.memory.offHeap.size must be between 1 and %d MiB", math.MaxInt32)
 	}
 	return offHeapBytes, nil
 }
 
 func bytesToMi(b int64) string {
 	// this floors the value to the nearest mebibyte
-	return fmt.Sprintf("%dMi", b/1024/1024)
+	return fmt.Sprintf("%dMi", b/bytesPerMiB)
 }
 
 func driverMemoryRequest(app *v1beta2.SparkApplication) (string, error) {
@@ -146,6 +158,7 @@ func executorMemoryRequest(app *v1beta2.SparkApplication) (string, error) {
 		return "", err
 	}
 
-	// See comment above in driver
+	// Spark rounds off-heap memory down to whole MiB before adding the executor overhead.
+	offHeapBytes -= offHeapBytes % bytesPerMiB
 	return bytesToMi(requestBytes + pysparkMemoryBytes + offHeapBytes), nil
 }
