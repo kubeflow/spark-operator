@@ -19,10 +19,12 @@ package volcano
 import (
 	"context"
 	"fmt"
+	"math"
 
 	corev1 "k8s.io/api/core/v1"
 	apiextensionsclientset "k8s.io/apiextensions-apiserver/pkg/client/clientset/clientset"
 	"k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/log"
@@ -31,6 +33,7 @@ import (
 
 	"github.com/kubeflow/spark-operator/v2/api/v1beta2"
 	"github.com/kubeflow/spark-operator/v2/internal/scheduler"
+	"github.com/kubeflow/spark-operator/v2/internal/scheduler/resourceusage"
 	"github.com/kubeflow/spark-operator/v2/pkg/common"
 	"github.com/kubeflow/spark-operator/v2/pkg/util"
 )
@@ -119,6 +122,8 @@ func (s *Scheduler) Schedule(app *v1beta2.SparkApplication) error {
 	}
 
 	switch app.Spec.Mode {
+	case v1beta2.DeployModeClient:
+		return s.syncPodGroupInClientMode(app)
 	case v1beta2.DeployModeCluster:
 		return s.syncPodGroupInClusterMode(app)
 	}
@@ -136,14 +141,48 @@ func (s *Scheduler) Cleanup(app *v1beta2.SparkApplication) error {
 	return nil
 }
 
+func (s *Scheduler) syncPodGroupInClientMode(app *v1beta2.SparkApplication) error {
+	// We only care about the executor pods in client mode
+	if _, ok := app.Spec.Executor.Annotations[v1beta1.KubeGroupNameAnnotationKey]; !ok {
+		// Check the user-supplied override first so that a spec with an invalid memory
+		// string does not error when the override would be used anyway.
+		var totalResource corev1.ResourceList
+		if o := app.Spec.BatchSchedulerOptions; o != nil && len(o.Resources) > 0 {
+			totalResource = o.Resources
+		} else {
+			var err error
+			if totalResource, err = executorMinResources(app); err != nil {
+				return fmt.Errorf("failed to calculate executor minResources: %w", err)
+			}
+		}
+		if err := s.syncPodGroup(app, 1, totalResource); err == nil {
+			app.Spec.Executor.Annotations[v1beta1.KubeGroupNameAnnotationKey] = getPodGroupName(app)
+		} else {
+			return err
+		}
+	}
+	return nil
+}
+
 func (s *Scheduler) syncPodGroupInClusterMode(app *v1beta2.SparkApplication) error {
 	// We need mark both driver and executor when submitting.
 	// In cluster mode, the initial size of PodGroup is set to 1 in order to schedule driver pod first.
 	if _, ok := app.Spec.Driver.Annotations[v1beta1.KubeGroupNameAnnotationKey]; !ok {
-		// Both driver and executor resource will be considered.
-		totalResource := util.SumResourceList([]corev1.ResourceList{util.GetDriverRequestResource(app), util.GetExecutorRequestResource(app)})
-		if app.Spec.BatchSchedulerOptions != nil && len(app.Spec.BatchSchedulerOptions.Resources) > 0 {
-			totalResource = app.Spec.BatchSchedulerOptions.Resources
+		// Check the user-supplied override first so that a spec with an invalid memory
+		// string does not error when the override would be used anyway.
+		var totalResource corev1.ResourceList
+		if o := app.Spec.BatchSchedulerOptions; o != nil && len(o.Resources) > 0 {
+			totalResource = o.Resources
+		} else {
+			driverRes, err := resourceusage.DriverPodResourceList(app)
+			if err != nil {
+				return fmt.Errorf("failed to calculate driver minResources: %w", err)
+			}
+			execRes, err := executorMinResources(app)
+			if err != nil {
+				return fmt.Errorf("failed to calculate executor minResources: %w", err)
+			}
+			totalResource = util.SumResourceList([]corev1.ResourceList{driverRes, execRes})
 		}
 
 		if err := s.syncPodGroup(app, 1, totalResource); err != nil {
@@ -153,6 +192,71 @@ func (s *Scheduler) syncPodGroupInClusterMode(app *v1beta2.SparkApplication) err
 		app.Spec.Executor.Annotations[v1beta1.KubeGroupNameAnnotationKey] = getPodGroupName(app)
 	}
 	return nil
+}
+
+// multiplyResourceList returns a new ResourceList whose every quantity equals
+// q * n. The Format of the original quantity is preserved on the result, and an
+// error is returned if an aggregate exceeds the maximum Kubernetes quantity.
+func multiplyResourceList(src corev1.ResourceList, n int32) (corev1.ResourceList, error) {
+	if n == 0 {
+		return corev1.ResourceList{}, nil
+	}
+	result := make(corev1.ResourceList, len(src))
+	for name, q := range src {
+		scaled, err := multiplyQuantity(q, int64(n))
+		if err != nil {
+			return nil, fmt.Errorf("aggregate %s for %d executors exceeds the maximum Kubernetes quantity", name, n)
+		}
+		result[name] = scaled
+	}
+	return result, nil
+}
+
+// multiplyQuantity multiplies q by n using binary double-and-add on copies of
+// the Quantity. This avoids MilliValue(), which can overflow for aggregates
+// such as 1Ti x 10000 executors; Quantity.Add falls back to arbitrary precision
+// when the int64 path overflows, so the doubling cannot wrap.
+func multiplyQuantity(q resource.Quantity, n int64) (resource.Quantity, error) {
+	executors := n
+	result := resource.Quantity{Format: q.Format}
+	addend := q.DeepCopy()
+	for n > 0 {
+		if n&1 == 1 {
+			result.Add(addend)
+		}
+		n >>= 1
+		if n > 0 {
+			tmp := addend.DeepCopy()
+			addend.Add(tmp)
+		}
+	}
+	// Guard against quantities Kubernetes cannot represent.
+	if result.CmpInt64(math.MaxInt64) > 0 {
+		return resource.Quantity{}, fmt.Errorf("aggregate resource for %d executors exceeds the maximum Kubernetes quantity", executors)
+	}
+	return result, nil
+}
+
+// executorMinResources returns the aggregate resource requests for all initial
+// executor pods (single-pod resources × initial executor count) with the correct
+// memoryOverheadFactor applied.
+//
+// instances is unbounded user input (no CRD maximum, sparkConf is a free-form
+// string map). We multiply per-resource directly in O(1) space rather than
+// building a slice of length instances. multiplyQuantity returns a clear error
+// if any aggregate exceeds the maximum Kubernetes quantity.
+func executorMinResources(app *v1beta2.SparkApplication) (corev1.ResourceList, error) {
+	perPod, err := resourceusage.ExecutorPodResourceList(app)
+	if err != nil {
+		return nil, err
+	}
+
+	instances := util.GetInitialExecutorNumber(app)
+	if instances == 0 {
+		return corev1.ResourceList{}, nil
+	}
+
+	return multiplyResourceList(perPod, instances)
 }
 
 func (s *Scheduler) syncPodGroup(app *v1beta2.SparkApplication, size int32, minResource corev1.ResourceList) error {

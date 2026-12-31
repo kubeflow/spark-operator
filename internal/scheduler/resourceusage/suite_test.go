@@ -1,5 +1,5 @@
 /*
-Copyright 2024 The Kubeflow Authors.
+Copyright The Kubeflow Authors.
 
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
@@ -19,21 +19,15 @@ package resourceusage
 import (
 	"testing"
 
-	"github.com/stretchr/testify/assert"
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
 )
 
-func TestBytesToMi(t *testing.T) {
-	testCases := []struct {
-		input    int64
-		expected string
-	}{
-		{(2 * 1024 * 1024) - 1, "1Mi"},
-		{2 * 1024 * 1024, "2Mi"},
-		{(1024 * 1024 * 1024) - 1, "1023Mi"},
-		{1024 * 1024 * 1024, "1024Mi"},
-	}
+// These tests use Ginkgo (BDD-style Go testing framework). Refer to
+// http://onsi.github.io/ginkgo/ to learn more about Ginkgo.
 
-	for _, tc := range testCases {
-		assert.Equal(t, tc.expected, bytesToMi(tc.input))
-	}
+func TestResourceUsage(t *testing.T) {
+	RegisterFailHandler(Fail)
+
+	RunSpecs(t, "ResourceUsage Suite")
 }
