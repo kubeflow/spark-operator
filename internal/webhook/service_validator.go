@@ -17,9 +17,7 @@ limitations under the License.
 package webhook
 
 import (
-	"fmt"
 	"slices"
-	"strconv"
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
@@ -28,10 +26,8 @@ import (
 	metav1validation "k8s.io/apimachinery/pkg/apis/meta/v1/validation"
 	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/apimachinery/pkg/util/validation/field"
-	netutils "k8s.io/utils/net"
 
 	"github.com/kubeflow/spark-operator/v2/api/v1beta2"
-	"github.com/kubeflow/spark-operator/v2/pkg/common"
 )
 
 // supportedServiceTypes are the Service types the controller can create, since it never sets spec.externalName.
@@ -41,10 +37,11 @@ var supportedServiceTypes = []corev1.ServiceType{
 	corev1.ServiceTypeLoadBalancer,
 }
 
-// validateServiceOptions rejects web UI and driver ingress Service and Ingress fields that the API server would refuse when the controller creates those objects.
+// validateServiceOptions rejects web UI and driver ingress Service and Ingress fields that the API
+// server would refuse when the controller creates those objects.
 func validateServiceOptions(spec *v1beta2.SparkApplicationSpec, root *field.Path) error {
 	var errs field.ErrorList
-	errs = append(errs, validateSparkUIPort(spec.SparkConf, root.Child("sparkConf"))...)
+	errs = append(errs, validateSparkUIPort(root.Child("sparkConf"), spec.SparkConf)...)
 	if ui := spec.SparkUIOptions; ui != nil {
 		path := root.Child("sparkUIOptions")
 		errs = append(errs, validateServiceFields(path, ui.ServicePort, ui.ServicePortName, ui.ServiceType, ui.ServiceLabels, ui.ServiceAnnotations)...)
@@ -56,31 +53,6 @@ func validateServiceOptions(spec *v1beta2.SparkApplicationSpec, root *field.Path
 		errs = append(errs, validateIngressFields(path, opt.IngressAnnotations, opt.IngressTLS)...)
 	}
 	return errs.ToAggregate()
-}
-
-// The port range Spark accepts for spark.ui.port, apart from 0.
-const (
-	minSparkUIPort = 1024
-	maxSparkUIPort = 65535
-)
-
-// validateSparkUIPort checks spark.ui.port because the controller uses it as the web UI Service target port, and as the Service port when sparkUIOptions is unset.
-func validateSparkUIPort(sparkConf map[string]string, path *field.Path) field.ErrorList {
-	value, ok := sparkConf[common.SparkUIPortKey]
-	if !ok {
-		return nil
-	}
-	path = path.Key(common.SparkUIPortKey)
-	// Spark trims surrounding whitespace from integer configuration values.
-	port, err := strconv.Atoi(strings.TrimSpace(value))
-	if err != nil {
-		return field.ErrorList{field.Invalid(path, value, "must be an integer")}
-	}
-	// Spark only binds the web UI to 1024-65535, or to a random port for 0, which the Service cannot target.
-	if port < minSparkUIPort || port > maxSparkUIPort {
-		return field.ErrorList{field.Invalid(path, value, fmt.Sprintf("must be between %d and %d, inclusive", minSparkUIPort, maxSparkUIPort))}
-	}
-	return nil
 }
 
 func validateServiceFields(path *field.Path, port *int32, portName *string, serviceType *corev1.ServiceType, labels, annotations map[string]string) field.ErrorList {
@@ -105,7 +77,8 @@ func validateServiceFields(path *field.Path, port *int32, portName *string, serv
 	return errs
 }
 
-// validateSourceRangesAnnotation applies the API server's rule for the load balancer source ranges annotation, since the controller never sets spec.loadBalancerSourceRanges.
+// validateSourceRangesAnnotation checks the annotation because the controller never sets
+// spec.loadBalancerSourceRanges, which would take precedence over it.
 func validateSourceRangesAnnotation(path *field.Path, serviceType *corev1.ServiceType, annotations map[string]string) field.ErrorList {
 	value, ok := annotations[corev1.AnnotationLoadBalancerSourceRangesKey]
 	if !ok {
@@ -117,17 +90,14 @@ func validateSourceRangesAnnotation(path *field.Path, serviceType *corev1.Servic
 		errs = append(errs, field.Forbidden(path, "may only be used when serviceType is LoadBalancer"))
 	}
 	if value = strings.TrimSpace(value); value != "" {
+		// Clusters before Kubernetes 1.36 accept CIDRs that strict validation rejects.
 		for _, cidr := range strings.Split(value, ",") {
-			if _, _, err := netutils.ParseCIDRSloppy(strings.TrimSpace(cidr)); err != nil {
-				errs = append(errs, field.Invalid(path, value, "must be a comma-separated list of CIDRs"))
-				break
-			}
+			errs = append(errs, validation.IsValidCIDRForLegacyField(path, strings.TrimSpace(cidr), false, nil)...)
 		}
 	}
 	return errs
 }
 
-// validateIngressFields mirrors the API server's Ingress annotation and spec.tls checks.
 func validateIngressFields(path *field.Path, annotations map[string]string, tls []networkingv1.IngressTLS) field.ErrorList {
 	errs := apivalidation.ValidateAnnotations(annotations, path.Child("ingressAnnotations"))
 	for i, t := range tls {
