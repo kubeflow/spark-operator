@@ -463,6 +463,58 @@ var _ = Describe("Check if IsDynamicAllocationEnabled", func() {
 	})
 })
 
+var _ = Describe("GetInitialExecutorNumber", func() {
+	enabled := func(conf map[string]string) map[string]string {
+		conf[common.SparkDynamicAllocationEnabled] = "true"
+		return conf
+	}
+
+	DescribeTable("should return the number of executors that Spark starts with", func(spec v1beta2.SparkApplicationSpec, expected int32) {
+		Expect(util.GetInitialExecutorNumber(&v1beta2.SparkApplication{Spec: spec})).To(Equal(expected))
+	},
+		Entry("without dynamic allocation", v1beta2.SparkApplicationSpec{}, int32(2)),
+		Entry("with instances", v1beta2.SparkApplicationSpec{
+			Executor: v1beta2.ExecutorSpec{Instances: ptr.To[int32](3)},
+		}, int32(3)),
+		Entry("with dynamic allocation in the spec", v1beta2.SparkApplicationSpec{
+			DynamicAllocation: &v1beta2.DynamicAllocation{Enabled: true, InitialExecutors: ptr.To[int32](4), MinExecutors: ptr.To[int32](1)},
+		}, int32(4)),
+		Entry("with dynamic allocation only in sparkConf", v1beta2.SparkApplicationSpec{
+			SparkConf: enabled(map[string]string{common.SparkDynamicAllocationInitialExecutors: "1"}),
+		}, int32(1)),
+		Entry("with the largest of the counts in sparkConf", v1beta2.SparkApplicationSpec{
+			SparkConf: enabled(map[string]string{
+				common.SparkExecutorInstances:                 "3",
+				common.SparkDynamicAllocationInitialExecutors: "4",
+				common.SparkDynamicAllocationMinExecutors:     "5",
+			}),
+		}, int32(5)),
+		Entry("with instances in sparkConf", v1beta2.SparkApplicationSpec{
+			SparkConf: enabled(map[string]string{common.SparkExecutorInstances: "3"}),
+		}, int32(3)),
+		Entry("without any count", v1beta2.SparkApplicationSpec{SparkConf: enabled(map[string]string{})}, int32(0)),
+		Entry("with counts that are not valid", v1beta2.SparkApplicationSpec{
+			SparkConf: enabled(map[string]string{
+				common.SparkDynamicAllocationInitialExecutors: "99999999999",
+				common.SparkDynamicAllocationMinExecutors:     "-1",
+			}),
+		}, int32(0)),
+		Entry("with negative counts", v1beta2.SparkApplicationSpec{
+			DynamicAllocation: &v1beta2.DynamicAllocation{Enabled: true, InitialExecutors: ptr.To[int32](-1), MinExecutors: ptr.To[int32](-1)},
+			Executor:          v1beta2.ExecutorSpec{Instances: ptr.To[int32](-1)},
+		}, int32(0)),
+		Entry("with a field of the spec that is also in sparkConf", v1beta2.SparkApplicationSpec{
+			SparkConf:         map[string]string{common.SparkDynamicAllocationInitialExecutors: "9", common.SparkDynamicAllocationMinExecutors: "2"},
+			DynamicAllocation: &v1beta2.DynamicAllocation{Enabled: true, InitialExecutors: ptr.To[int32](4)},
+		}, int32(4)),
+		Entry("with dynamic allocation disabled in the spec", v1beta2.SparkApplicationSpec{
+			SparkConf:         enabled(map[string]string{common.SparkDynamicAllocationInitialExecutors: "9"}),
+			DynamicAllocation: &v1beta2.DynamicAllocation{},
+			Executor:          v1beta2.ExecutorSpec{Instances: ptr.To[int32](1)},
+		}, int32(1)),
+	)
+})
+
 var _ = Describe("GetExecutorRequestResource", func() {
 	Context("when Executor.Instances is nil (dynamic allocation enabled)", func() {
 		app := &v1beta2.SparkApplication{
