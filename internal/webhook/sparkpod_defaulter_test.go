@@ -699,6 +699,16 @@ func TestPatchSparkPod_SparkConfigMap(t *testing.T) {
 				{
 					Name:  common.SparkDriverContainerName,
 					Image: "spark-driver:latest",
+					Env: []corev1.EnvVar{
+						{Name: common.EnvSparkConfDir, Value: "/opt/spark/conf"},
+						{Name: "LOG_CONFIG", Value: "$(SPARK_CONF_DIR)/log4j2.properties"},
+						{
+							Name: common.EnvSparkConfDir,
+							ValueFrom: &corev1.EnvVarSource{
+								FieldRef: &corev1.ObjectFieldSelector{FieldPath: "metadata.name"},
+							},
+						},
+					},
 				},
 			},
 		},
@@ -714,8 +724,32 @@ func TestPatchSparkPod_SparkConfigMap(t *testing.T) {
 	assert.NotNil(t, modifiedPod.Spec.Volumes[0].ConfigMap)
 	assert.Len(t, modifiedPod.Spec.Containers[0].VolumeMounts, 1)
 	assert.Equal(t, common.DefaultSparkConfDir, modifiedPod.Spec.Containers[0].VolumeMounts[0].MountPath)
-	assert.Len(t, modifiedPod.Spec.Containers[0].Env, 1)
-	assert.Equal(t, common.DefaultSparkConfDir, modifiedPod.Spec.Containers[0].Env[0].Value)
+	assert.Equal(t, []corev1.EnvVar{
+		{Name: common.EnvSparkConfDir, Value: common.DefaultSparkConfDir},
+		{Name: "LOG_CONFIG", Value: "$(SPARK_CONF_DIR)/log4j2.properties"},
+	}, modifiedPod.Spec.Containers[0].Env)
+
+	t.Run("clears the removed ValueFrom entry", func(t *testing.T) {
+		original := pod.DeepCopy()
+		env := original.Spec.Containers[0].Env
+		if err := setConfigDirEnv(original, common.EnvSparkConfDir, common.DefaultSparkConfDir); err != nil {
+			t.Fatal(err)
+		}
+		assert.Zero(t, env[len(env)-1])
+	})
+
+	t.Run("appends SPARK_CONF_DIR when absent", func(t *testing.T) {
+		original := pod.DeepCopy()
+		original.Spec.Containers[0].Env = []corev1.EnvVar{{Name: "KEEP", Value: "yes"}}
+		patched, err := getModifiedPod(original, app)
+		if err != nil {
+			t.Fatal(err)
+		}
+		assert.Equal(t, []corev1.EnvVar{
+			{Name: "KEEP", Value: "yes"},
+			{Name: common.EnvSparkConfDir, Value: common.DefaultSparkConfDir},
+		}, patched.Spec.Containers[0].Env)
+	})
 }
 
 func TestPatchSparkPod_HadoopConfigMap(t *testing.T) {
