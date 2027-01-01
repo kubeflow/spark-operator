@@ -57,8 +57,8 @@ jobs:
           persist-credentials: false
 
       - name: Set up Go
-        uses: actions/setup-go@4b73464bb391d4059bd26b0524d20df3927bd417 # v6.3.0 # zizmor: ignore[cache-poisoning] caching is intentional for CI jobs
-        with:
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with: # zizmor: ignore[cache-poisoning] caching is intentional for CI jobs
           go-version-file: go.mod
 
       - name: Run drift detection
