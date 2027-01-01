@@ -40,6 +40,14 @@ func TestDriverConfOptionReservedLabelsWin(t *testing.T) {
 					},
 				},
 			},
+			Executor: v1beta2.ExecutorSpec{
+				SparkPodSpec: v1beta2.SparkPodSpec{
+					Labels: map[string]string{
+						common.LabelSubmissionID: "spoofed-executor-submission",
+						"team":                   "spark-executor",
+					},
+				},
+			},
 		},
 	}
 
@@ -91,5 +99,26 @@ func TestDriverConfOptionReservedLabelsWin(t *testing.T) {
 	ejoined := strings.Join(eargs, "\n")
 	if strings.Contains(ejoined, "spoofed-app") || strings.Contains(ejoined, common.LabelLaunchedBySparkOperator+"=false") {
 		t.Errorf("tenant-supplied reserved label reached the executor argument list:\n%s", ejoined)
+	}
+	// The executor spec carries its own tenant submission ID: it must be
+	// filtered out of the executor-specific label loop, leaving exactly
+	// one submission ID in the arguments — the operator's own value.
+	if strings.Contains(ejoined, "spoofed-executor-submission") {
+		t.Errorf("tenant-supplied executor submission ID reached the executor argument list:\n%s", ejoined)
+	}
+	ecount := 0
+	for _, a := range eargs {
+		if strings.Contains(a, "label."+common.LabelSubmissionID+"=") {
+			ecount++
+		}
+	}
+	if ecount != 1 {
+		t.Errorf("executor submission ID appears %d times, want exactly 1:\n%s", ecount, ejoined)
+	}
+	if !strings.Contains(ejoined, "label."+common.LabelSubmissionID+"=real-submission") {
+		t.Errorf("operator submission ID (real-submission) missing from executor argument list:\n%s", ejoined)
+	}
+	if !strings.Contains(ejoined, "label.team=spark-executor") {
+		t.Errorf("ordinary executor label team=spark-executor must still propagate:\n%s", ejoined)
 	}
 }
