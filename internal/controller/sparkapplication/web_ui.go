@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"net/url"
 	"strconv"
+	"strings"
 
 	networkingv1 "k8s.io/api/networking/v1"
 
@@ -54,12 +55,12 @@ func (r *Reconciler) createWebUIService(ctx context.Context, app *v1beta2.SparkA
 	portName := getWebUIServicePortName(app)
 	port, err := getWebUIServicePort(app)
 	if err != nil {
-		return nil, fmt.Errorf("invalid Spark UI servicePort: %d", port)
+		return nil, fmt.Errorf("invalid Spark UI servicePort: %w", err)
 	}
 
 	targetPort, err := getWebUITargetPort(app)
 	if err != nil {
-		return nil, fmt.Errorf("invalid Spark UI targetPort: %d", targetPort)
+		return nil, fmt.Errorf("invalid Spark UI targetPort: %w", err)
 	}
 
 	serviceName := util.GetDefaultUIServiceName(app)
@@ -119,9 +120,14 @@ func getWebUITargetPort(app *v1beta2.SparkApplication) (int32, error) {
 	if !ok {
 		return common.DefaultSparkWebUIPort, nil
 	}
-	port, err := strconv.ParseInt(portStr, 10, 32)
+	// Spark trims whitespace around integer config values, so a value
+	// like " 4040 " is valid there and must stay valid here.
+	port, err := strconv.ParseInt(strings.TrimSpace(portStr), 10, 32)
 	if err != nil {
-		return common.DefaultSparkWebUIPort, nil
+		return 0, fmt.Errorf("invalid %s %q: %w", common.SparkUIPortKey, portStr, err)
+	}
+	if port < 1 || port > 65535 {
+		return 0, fmt.Errorf("invalid %s %q: port must be between 1 and 65535", common.SparkUIPortKey, portStr)
 	}
 	return int32(port), nil
 }

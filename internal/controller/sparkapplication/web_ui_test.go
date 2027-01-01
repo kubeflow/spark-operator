@@ -165,9 +165,10 @@ func TestGetWebUIServicePort(t *testing.T) {
 	appBase := &v1beta2.SparkApplication{Spec: v1beta2.SparkApplicationSpec{}}
 
 	tests := []struct {
-		name string
-		app  *v1beta2.SparkApplication
-		want int32
+		name    string
+		app     *v1beta2.SparkApplication
+		want    int32
+		wantErr bool
 	}{
 		{
 			name: "port derived from spark conf when options nil",
@@ -191,7 +192,7 @@ func TestGetWebUIServicePort(t *testing.T) {
 			want: 18080,
 		},
 		{
-			name: "invalid conf falls back to default",
+			name: "invalid conf returns error",
 			app: func() *v1beta2.SparkApplication {
 				app := appBase.DeepCopy()
 				app.Spec.SparkConf = map[string]string{
@@ -199,13 +200,17 @@ func TestGetWebUIServicePort(t *testing.T) {
 				}
 				return app
 			}(),
-			want: common.DefaultSparkWebUIPort,
+			wantErr: true,
 		},
 	}
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			got, err := getWebUIServicePort(tc.app)
+			if tc.wantErr {
+				require.Error(t, err)
+				return
+			}
 			require.NoError(t, err)
 			assert.Equal(t, tc.want, got)
 		})
@@ -216,9 +221,10 @@ func TestGetWebUITargetPort(t *testing.T) {
 	appBase := &v1beta2.SparkApplication{Spec: v1beta2.SparkApplicationSpec{}}
 
 	tests := []struct {
-		name string
-		app  *v1beta2.SparkApplication
-		want int32
+		name    string
+		app     *v1beta2.SparkApplication
+		want    int32
+		wantErr bool
 	}{
 		{
 			name: "target port from spark conf",
@@ -232,7 +238,18 @@ func TestGetWebUITargetPort(t *testing.T) {
 			want: 4045,
 		},
 		{
-			name: "invalid value returns default",
+			name: "whitespace around value is trimmed like Spark",
+			app: func() *v1beta2.SparkApplication {
+				app := appBase.DeepCopy()
+				app.Spec.SparkConf = map[string]string{
+					common.SparkUIPortKey: " 4050 ",
+				}
+				return app
+			}(),
+			want: 4050,
+		},
+		{
+			name: "invalid value returns error",
 			app: func() *v1beta2.SparkApplication {
 				app := appBase.DeepCopy()
 				app.Spec.SparkConf = map[string]string{
@@ -240,7 +257,29 @@ func TestGetWebUITargetPort(t *testing.T) {
 				}
 				return app
 			}(),
-			want: common.DefaultSparkWebUIPort,
+			wantErr: true,
+		},
+		{
+			name: "out of range value returns error",
+			app: func() *v1beta2.SparkApplication {
+				app := appBase.DeepCopy()
+				app.Spec.SparkConf = map[string]string{
+					common.SparkUIPortKey: "99999",
+				}
+				return app
+			}(),
+			wantErr: true,
+		},
+		{
+			name: "zero value returns error",
+			app: func() *v1beta2.SparkApplication {
+				app := appBase.DeepCopy()
+				app.Spec.SparkConf = map[string]string{
+					common.SparkUIPortKey: "0",
+				}
+				return app
+			}(),
+			wantErr: true,
 		},
 		{
 			name: "missing value returns default",
@@ -252,6 +291,10 @@ func TestGetWebUITargetPort(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			got, err := getWebUITargetPort(tc.app)
+			if tc.wantErr {
+				require.Error(t, err)
+				return
+			}
 			require.NoError(t, err)
 			assert.Equal(t, tc.want, got)
 		})
