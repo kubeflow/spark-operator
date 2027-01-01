@@ -222,8 +222,7 @@ func addMissingVolumes(pod *corev1.Pod, app *v1beta2.SparkApplication) error {
 
 func addVolume(pod *corev1.Pod, volume corev1.Volume) error {
 	if i := slices.IndexFunc(pod.Spec.Volumes, func(v corev1.Volume) bool { return v.Name == volume.Name }); i >= 0 {
-		// The existing volume may have fields defaulted by the API server, so compare only the fields set in volume.
-		if !equality.Semantic.DeepDerivative(volume, pod.Spec.Volumes[i]) {
+		if !isSameVolume(volume, pod.Spec.Volumes[i]) {
 			return fmt.Errorf("failed to add volume %s as the pod already has a different volume with the same name", volume.Name)
 		}
 		return nil
@@ -231,6 +230,26 @@ func addVolume(pod *corev1.Pod, volume corev1.Volume) error {
 
 	pod.Spec.Volumes = append(pod.Spec.Volumes, volume)
 	return nil
+}
+
+// isSameVolume ignores fields that are not set in volume, as the API server may have set defaults for them in existing.
+func isSameVolume(volume, existing corev1.Volume) bool {
+	if !equality.Semantic.DeepDerivative(volume, existing) {
+		return false
+	}
+
+	// DeepDerivative also ignores extra list entries, which are never API server defaults.
+	switch {
+	case volume.ConfigMap != nil:
+		return len(volume.ConfigMap.Items) == len(existing.ConfigMap.Items)
+	case volume.Secret != nil:
+		return len(volume.Secret.Items) == len(existing.Secret.Items)
+	case volume.DownwardAPI != nil:
+		return len(volume.DownwardAPI.Items) == len(existing.DownwardAPI.Items)
+	case volume.Projected != nil:
+		return len(volume.Projected.Sources) == len(existing.Projected.Sources)
+	}
+	return true
 }
 
 func addVolumeMount(pod *corev1.Pod, mount corev1.VolumeMount) error {

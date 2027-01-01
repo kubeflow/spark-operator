@@ -593,6 +593,61 @@ func TestPatchSparkPod_ExistingVolumes(t *testing.T) {
 	}
 }
 
+func TestIsSameVolume(t *testing.T) {
+	first := corev1.KeyToPath{Key: "first", Path: "first"}
+	second := corev1.KeyToPath{Key: "second", Path: "second"}
+
+	configMap := func(items ...corev1.KeyToPath) corev1.VolumeSource {
+		return corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{Items: items}}
+	}
+	secret := func(items ...corev1.KeyToPath) corev1.VolumeSource {
+		return corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{Items: items}}
+	}
+	downwardAPI := func(paths ...string) corev1.VolumeSource {
+		source := &corev1.DownwardAPIVolumeSource{}
+		for _, path := range paths {
+			source.Items = append(source.Items, corev1.DownwardAPIVolumeFile{Path: path})
+		}
+		return corev1.VolumeSource{DownwardAPI: source}
+	}
+	projected := func(names ...string) corev1.VolumeSource {
+		source := &corev1.ProjectedVolumeSource{}
+		for _, name := range names {
+			source.Sources = append(source.Sources, corev1.VolumeProjection{
+				Secret: &corev1.SecretProjection{LocalObjectReference: corev1.LocalObjectReference{Name: name}},
+			})
+		}
+		return corev1.VolumeSource{Projected: source}
+	}
+
+	tests := []struct {
+		name     string
+		volume   corev1.VolumeSource
+		existing corev1.VolumeSource
+		expected bool
+	}{
+		{name: "ConfigMap with the same items", volume: configMap(first), existing: configMap(first), expected: true},
+		{name: "ConfigMap with an extra item", volume: configMap(first), existing: configMap(first, second)},
+		{name: "ConfigMap limited to some items", volume: configMap(), existing: configMap(first)},
+		{name: "Secret with the same items", volume: secret(first), existing: secret(first), expected: true},
+		{name: "Secret with an extra item", volume: secret(first), existing: secret(first, second)},
+		{name: "Secret limited to some items", volume: secret(), existing: secret(first)},
+		{name: "downward API with the same items", volume: downwardAPI("first"), existing: downwardAPI("first"), expected: true},
+		{name: "downward API with an extra item", volume: downwardAPI("first"), existing: downwardAPI("first", "second")},
+		{name: "projected with the same sources", volume: projected("first"), existing: projected("first"), expected: true},
+		{name: "projected with an extra source", volume: projected("first"), existing: projected("first", "second")},
+		{name: "different volume types", volume: configMap(first), existing: secret(first)},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			volume := corev1.Volume{Name: "test", VolumeSource: tt.volume}
+			existing := corev1.Volume{Name: "test", VolumeSource: tt.existing}
+			assert.Equal(t, tt.expected, isSameVolume(volume, existing))
+		})
+	}
+}
+
 func TestPatchSparkPod_Affinity(t *testing.T) {
 	app := &v1beta2.SparkApplication{
 		ObjectMeta: metav1.ObjectMeta{
