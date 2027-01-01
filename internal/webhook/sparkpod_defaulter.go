@@ -25,6 +25,7 @@ import (
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -186,7 +187,6 @@ func addVolumes(pod *corev1.Pod, app *v1beta2.SparkApplication) error {
 		volumeMounts = app.Spec.Executor.VolumeMounts
 	}
 
-	addedVolumeMap := make(map[string]corev1.Volume)
 	for _, m := range volumeMounts {
 		// Skip adding localDirVolumes
 		if strings.HasPrefix(m.Name, common.SparkLocalDirVolumePrefix) {
@@ -194,11 +194,12 @@ func addVolumes(pod *corev1.Pod, app *v1beta2.SparkApplication) error {
 		}
 
 		if v, ok := volumeMap[m.Name]; ok {
-			if _, ok := addedVolumeMap[m.Name]; !ok {
-				_ = addVolume(pod, v)
-				addedVolumeMap[m.Name] = v
+			if err := addVolume(pod, v); err != nil {
+				return err
 			}
-			_ = addVolumeMount(pod, m)
+			if err := addVolumeMount(pod, m); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
@@ -220,6 +221,14 @@ func addMissingVolumes(pod *corev1.Pod, app *v1beta2.SparkApplication) error {
 }
 
 func addVolume(pod *corev1.Pod, volume corev1.Volume) error {
+	if i := slices.IndexFunc(pod.Spec.Volumes, func(v corev1.Volume) bool { return v.Name == volume.Name }); i >= 0 {
+		// The existing volume may have fields defaulted by the API server, so compare only the fields set in volume.
+		if !equality.Semantic.DeepDerivative(volume, pod.Spec.Volumes[i]) {
+			return fmt.Errorf("failed to add volume %s as the pod already has a different volume with the same name", volume.Name)
+		}
+		return nil
+	}
+
 	pod.Spec.Volumes = append(pod.Spec.Volumes, volume)
 	return nil
 }
@@ -228,6 +237,14 @@ func addVolumeMount(pod *corev1.Pod, mount corev1.VolumeMount) error {
 	i := findContainer(pod)
 	if i < 0 {
 		return fmt.Errorf("failed to add volumeMounts as Spark container not found")
+	}
+
+	mounts := pod.Spec.Containers[i].VolumeMounts
+	if j := slices.IndexFunc(mounts, func(m corev1.VolumeMount) bool { return m.MountPath == mount.MountPath }); j >= 0 {
+		if !equality.Semantic.DeepEqual(mount, mounts[j]) {
+			return fmt.Errorf("failed to mount volume %s as the Spark container already has a different mount at %s", mount.Name, mount.MountPath)
+		}
+		return nil
 	}
 
 	pod.Spec.Containers[i].VolumeMounts = append(pod.Spec.Containers[i].VolumeMounts, mount)
@@ -332,14 +349,10 @@ func addGeneralConfigMaps(pod *corev1.Pod, app *v1beta2.SparkApplication) error 
 		configMaps = app.Spec.Executor.ConfigMaps
 	}
 
-	addedVolumes := make(map[string]bool, len(configMaps))
 	for _, namePath := range configMaps {
 		volumeName := getConfigMapVolumeName(namePath.Name)
-		if !addedVolumes[namePath.Name] {
-			if err := addConfigMapVolume(pod, namePath.Name, volumeName); err != nil {
-				return err
-			}
-			addedVolumes[namePath.Name] = true
+		if err := addConfigMapVolume(pod, namePath.Name, volumeName); err != nil {
+			return err
 		}
 
 		if err := addConfigMapVolumeMount(pod, volumeName, namePath.Path); err != nil {

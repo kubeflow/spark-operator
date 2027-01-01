@@ -28,6 +28,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/validation"
+	"k8s.io/utils/ptr"
 
 	"github.com/kubeflow/spark-operator/v2/api/v1beta2"
 	"github.com/kubeflow/spark-operator/v2/pkg/common"
@@ -456,6 +457,137 @@ func TestPatchSparkPod_MissingVolumes(t *testing.T) {
 				}
 
 				assert.Equal(t, tt.expectedVolumes, modifiedPod.Spec.Volumes)
+			})
+		}
+	}
+}
+
+func TestPatchSparkPod_ExistingVolumes(t *testing.T) {
+	credsVolume := corev1.Volume{
+		Name:         "creds",
+		VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: "creds"}},
+	}
+	defaultedCredsVolume := corev1.Volume{
+		Name: "creds",
+		VolumeSource: corev1.VolumeSource{
+			Secret: &corev1.SecretVolumeSource{SecretName: "creds", DefaultMode: ptr.To(corev1.SecretVolumeSourceDefaultMode)},
+		},
+	}
+	defaultedConfigVolume := corev1.Volume{
+		Name: "config-vol",
+		VolumeSource: corev1.VolumeSource{
+			ConfigMap: &corev1.ConfigMapVolumeSource{
+				LocalObjectReference: corev1.LocalObjectReference{Name: "config"},
+				DefaultMode:          ptr.To(corev1.ConfigMapVolumeSourceDefaultMode),
+			},
+		},
+	}
+	credsMount := corev1.VolumeMount{Name: "creds", MountPath: "/etc/creds"}
+	configMount := corev1.VolumeMount{Name: "config-vol", MountPath: "/etc/config", ReadOnly: true}
+
+	tests := []struct {
+		name            string
+		sparkPodSpec    v1beta2.SparkPodSpec
+		podVolumes      []corev1.Volume
+		podVolumeMounts []corev1.VolumeMount
+		expectedVolumes []corev1.Volume
+		expectedMounts  []corev1.VolumeMount
+		expectedErr     string
+	}{
+		{
+			name:            "same volume is not added again",
+			sparkPodSpec:    v1beta2.SparkPodSpec{VolumeMounts: []corev1.VolumeMount{credsMount}},
+			podVolumes:      []corev1.Volume{credsVolume},
+			expectedVolumes: []corev1.Volume{credsVolume},
+			expectedMounts:  []corev1.VolumeMount{credsMount},
+		},
+		{
+			name:            "same volume with API server defaults is not added again",
+			sparkPodSpec:    v1beta2.SparkPodSpec{VolumeMounts: []corev1.VolumeMount{credsMount}},
+			podVolumes:      []corev1.Volume{defaultedCredsVolume},
+			expectedVolumes: []corev1.Volume{defaultedCredsVolume},
+			expectedMounts:  []corev1.VolumeMount{credsMount},
+		},
+		{
+			name:            "same ConfigMap volume and mount are not added again",
+			sparkPodSpec:    v1beta2.SparkPodSpec{ConfigMaps: []v1beta2.NamePath{{Name: "config", Path: "/etc/config"}}},
+			podVolumes:      []corev1.Volume{defaultedConfigVolume},
+			podVolumeMounts: []corev1.VolumeMount{configMount},
+			expectedVolumes: []corev1.Volume{defaultedConfigVolume},
+			expectedMounts:  []corev1.VolumeMount{configMount},
+		},
+		{
+			name:         "different volume with the same name is rejected",
+			sparkPodSpec: v1beta2.SparkPodSpec{VolumeMounts: []corev1.VolumeMount{credsMount}},
+			podVolumes: []corev1.Volume{{
+				Name:         "creds",
+				VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: "other"}},
+			}},
+			expectedErr: "failed to add volume creds",
+		},
+		{
+			name:            "different mount at the same path is rejected",
+			sparkPodSpec:    v1beta2.SparkPodSpec{VolumeMounts: []corev1.VolumeMount{credsMount}},
+			podVolumes:      []corev1.Volume{{Name: "other"}},
+			podVolumeMounts: []corev1.VolumeMount{{Name: "other", MountPath: "/etc/creds"}},
+			expectedErr:     "failed to mount volume creds",
+		},
+	}
+
+	roles := []struct {
+		role      string
+		container string
+	}{
+		{role: common.SparkRoleDriver, container: common.SparkDriverContainerName},
+		{role: common.SparkRoleExecutor, container: common.SparkExecutorContainerName},
+	}
+
+	for _, tt := range tests {
+		for _, r := range roles {
+			t.Run(fmt.Sprintf("%s (%s)", tt.name, r.role), func(t *testing.T) {
+				app := &v1beta2.SparkApplication{
+					ObjectMeta: metav1.ObjectMeta{
+						Name: "spark-test",
+						UID:  "spark-test-1",
+					},
+					Spec: v1beta2.SparkApplicationSpec{
+						Volumes:  []corev1.Volume{credsVolume},
+						Driver:   v1beta2.DriverSpec{SparkPodSpec: tt.sparkPodSpec},
+						Executor: v1beta2.ExecutorSpec{SparkPodSpec: tt.sparkPodSpec},
+					},
+				}
+
+				pod := &corev1.Pod{
+					ObjectMeta: metav1.ObjectMeta{
+						Name: fmt.Sprintf("spark-%s", r.role),
+						Labels: map[string]string{
+							common.LabelSparkRole:               r.role,
+							common.LabelLaunchedBySparkOperator: "true",
+						},
+					},
+					Spec: corev1.PodSpec{
+						Containers: []corev1.Container{
+							{
+								Name:         r.container,
+								Image:        "spark:latest",
+								VolumeMounts: tt.podVolumeMounts,
+							},
+						},
+						Volumes: tt.podVolumes,
+					},
+				}
+
+				modifiedPod, err := getModifiedPod(pod, app)
+				if tt.expectedErr != "" {
+					assert.ErrorContains(t, err, tt.expectedErr)
+					return
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+
+				assert.Equal(t, tt.expectedVolumes, modifiedPod.Spec.Volumes)
+				assert.Equal(t, tt.expectedMounts, modifiedPod.Spec.Containers[0].VolumeMounts)
 			})
 		}
 	}

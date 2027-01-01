@@ -330,6 +330,8 @@ spec:
 
 ```
 
+If the pod already has a volume with the same name, for example because another webhook added it, the operator uses the existing volume if it is the same one and rejects the pod if it is different.
+
 Note that the mutating admission webhook is needed to use this feature. Please refer to the [Getting Started](../getting-started/index.md) on how to enable the mutating admission webhook.
 
 ## Using Secrets As Environment Variables
