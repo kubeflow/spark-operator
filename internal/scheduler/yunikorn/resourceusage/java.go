@@ -18,6 +18,7 @@ package resourceusage
 
 import (
 	"fmt"
+	"math"
 	"regexp"
 	"strconv"
 	"strings"
@@ -49,6 +50,9 @@ func byteStringAsBytes(byteString string) (int64, error) {
 			return 0, err
 		}
 		if multiplier, present := javaStringSuffixes[matches[2]]; present {
+			if value > math.MaxInt64/multiplier {
+				return 0, fmt.Errorf("unable to parse byte string: %s: value overflows int64 bytes", byteString)
+			}
 			return value * multiplier, nil
 		}
 	}
