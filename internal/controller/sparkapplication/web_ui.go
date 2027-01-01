@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"net/url"
 	"strconv"
+	"strings"
 
 	networkingv1 "k8s.io/api/networking/v1"
 
@@ -119,7 +120,9 @@ func getWebUITargetPort(app *v1beta2.SparkApplication) (int32, error) {
 	if !ok {
 		return common.DefaultSparkWebUIPort, nil
 	}
-	port, err := strconv.ParseInt(portStr, 10, 32)
+	// Spark trims whitespace around integer config values, so a value
+	// like " 4040 " is valid there and must stay valid here.
+	port, err := strconv.ParseInt(strings.TrimSpace(portStr), 10, 32)
 	if err != nil {
 		return 0, fmt.Errorf("invalid %s %q: %w", common.SparkUIPortKey, portStr, err)
 	}
