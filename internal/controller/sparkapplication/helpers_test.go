@@ -28,16 +28,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 )
 
-// newFailingCreateClient returns a client that fails the first N Create
-// calls for objects of the same GVK as objType, then delegates to a real
-// client for every subsequent Create. This simulates a transient API
-// server failure for one specific resource type without affecting other
-// writes the reconciler performs in the same pass.
-//
-// The interceptor wraps client.WithWatch (not the plain client.Client that
-// envtest hands tests via k8sClient), so we build a fresh WithWatch from
-// the package-level cfg here rather than reusing k8sClient directly.
+// newFailingCreateClient returns a client that fails the first N Create calls for objects of the same kind as objType.
 func newFailingCreateClient(objType client.Object, failures int) client.Client {
+	// The interceptor needs a client.WithWatch, which k8sClient is not.
 	base, err := client.NewWithWatch(cfg, client.Options{Scheme: k8sClient.Scheme()})
 	Expect(err).NotTo(HaveOccurred())
 	targetGVK, err := base.GroupVersionKindFor(objType)
@@ -54,26 +47,23 @@ func newFailingCreateClient(objType client.Object, failures int) client.Client {
 	})
 }
 
-// newFailingDeleteClient fails the first N matching Delete calls.
-func newFailingDeleteClient(objType client.Object, failures int) (client.Client, *int) {
+// newFailingDeleteClient returns a client that fails the first N Delete calls for objects of the same kind as objType.
+func newFailingDeleteClient(objType client.Object, failures int) client.Client {
+	// The interceptor needs a client.WithWatch, which k8sClient is not.
 	base, err := client.NewWithWatch(cfg, client.Options{Scheme: k8sClient.Scheme()})
 	Expect(err).NotTo(HaveOccurred())
 	targetGVK, err := base.GroupVersionKindFor(objType)
 	Expect(err).NotTo(HaveOccurred())
 	remaining := failures
-	attempts := 0
 	return interceptor.NewClient(base, interceptor.Funcs{
 		Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
-			if objectGVK(c, obj) == targetGVK {
-				attempts++
-				if remaining > 0 {
-					remaining--
-					return apierrors.NewServiceUnavailable(fmt.Sprintf("simulated transient delete failure for %s", targetGVK.Kind))
-				}
+			if remaining > 0 && objectGVK(c, obj) == targetGVK {
+				remaining--
+				return apierrors.NewServiceUnavailable(fmt.Sprintf("simulated transient delete failure for %s", targetGVK.Kind))
 			}
 			return c.Delete(ctx, obj, opts...)
 		},
-	}), &attempts
+	})
 }
 
 // objectGVK resolves obj's GroupVersionKind via the client's scheme.
