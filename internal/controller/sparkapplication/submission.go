@@ -348,6 +348,23 @@ func nodeSelectorOption(app *v1beta2.SparkApplication) ([]string, error) {
 	return args, nil
 }
 
+// isReservedDriverLabel reports whether key is one of the driver pod
+// labels the operator sets itself in driverConfOption. Tenant-supplied
+// copies of these labels, whether on the SparkApplication or in the
+// driver spec, must not reach the spark-submit argument list: they would
+// be applied after the operator's own values and override them.
+func isReservedDriverLabel(key string) bool {
+	switch key {
+	case common.LabelSparkAppName,
+		common.LabelLaunchedBySparkOperator,
+		common.LabelMutatedBySparkOperator,
+		common.LabelSubmissionID,
+		common.LabelSparkRole:
+		return true
+	}
+	return false
+}
+
 func driverConfOption(app *v1beta2.SparkApplication) ([]string, error) {
 	var args []string
 	var property string
@@ -419,6 +436,13 @@ func driverConfOption(app *v1beta2.SparkApplication) ([]string, error) {
 
 	// Populate SparkApplication labels to driver pod
 	for key, value := range app.Labels {
+		// Don't propagate the operator's reserved labels: the operator
+		// emits them itself above, and a tenant-supplied copy later in
+		// the argument list would override the operator's value, as
+		// SparkConf applies later entries over earlier ones.
+		if isReservedDriverLabel(key) {
+			continue
+		}
 		// Don't propagate Kueue labels to driver pod.
 		// This is a quick workaround to avoid issues in Kueue integration.
 		// Community may consider a better label propagation control mechanisms in the future.
@@ -431,6 +455,9 @@ func driverConfOption(app *v1beta2.SparkApplication) ([]string, error) {
 	}
 
 	for key, value := range app.Spec.Driver.Labels {
+		if isReservedDriverLabel(key) {
+			continue
+		}
 		property = fmt.Sprintf(common.SparkKubernetesDriverLabelTemplate, key)
 		args = append(args, "--conf", fmt.Sprintf("%s=%s", property, value))
 	}
@@ -787,6 +814,9 @@ func executorConfOption(app *v1beta2.SparkApplication) ([]string, error) {
 
 	// Populate SparkApplication labels to executor pod
 	for key, value := range app.Labels {
+		if isReservedDriverLabel(key) {
+			continue
+		}
 		// Don't propagate Kueue labels to driver pod.
 		// This is a quick workaround to avoid issues in Kueue integration.
 		// Community may consider a better label propagation control mechanisms in the future.
@@ -798,6 +828,9 @@ func executorConfOption(app *v1beta2.SparkApplication) ([]string, error) {
 		args = append(args, "--conf", fmt.Sprintf("%s=%s", property, value))
 	}
 	for key, value := range app.Spec.Executor.Labels {
+		if isReservedDriverLabel(key) {
+			continue
+		}
 		property := fmt.Sprintf(common.SparkKubernetesExecutorLabelTemplate, key)
 		args = append(args, "--conf", fmt.Sprintf("%s=%s", property, value))
 	}
