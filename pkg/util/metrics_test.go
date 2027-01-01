@@ -32,5 +32,7 @@ var _ = Describe("CreateValidMetricNameLabel", func() {
 		Entry("empty prefix is the operator default", "", "spark-app-count", "spark_app_count"),
 		Entry("both empty", "", "", ""),
 		Entry("consecutive dashes", "", "a--b", "a__b"),
+		Entry("kubernetes label key", "", "app.kubernetes.io/name", "app_kubernetes_io_name"),
+		Entry("digit-leading name", "", "9lives", "_9lives"),
 	)
 })
