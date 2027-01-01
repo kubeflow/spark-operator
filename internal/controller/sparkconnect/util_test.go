@@ -114,6 +114,21 @@ var _ = Describe("Util functions", func() {
 				Expect(name).To(Equal("custom-service-name"))
 			})
 		})
+
+		When("service is specified in server spec without a name", func() {
+			BeforeEach(func() {
+				conn.Spec.Server.Service = &corev1.Service{
+					Spec: corev1.ServiceSpec{
+						Type: corev1.ServiceTypeNodePort,
+					},
+				}
+			})
+
+			It("should return default server service name", func() {
+				name := GetServerServiceName(conn)
+				Expect(name).To(Equal("test-spark-connect-server"))
+			})
+		})
 	})
 
 	Context("GetServerServiceHost", func() {

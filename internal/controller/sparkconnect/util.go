@@ -65,9 +65,9 @@ func GetServerPodName(conn *v1alpha1.SparkConnect) string {
 
 // GetServerServiceName returns the name of the server service for SparkConnect.
 func GetServerServiceName(conn *v1alpha1.SparkConnect) string {
-	// Use the service specified in the server spec if provided.
+	// Use the service name specified in the server spec if provided.
 	svc := conn.Spec.Server.Service
-	if svc != nil {
+	if svc != nil && svc.Name != "" {
 		return svc.Name
 	}
 
