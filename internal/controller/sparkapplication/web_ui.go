@@ -54,12 +54,12 @@ func (r *Reconciler) createWebUIService(ctx context.Context, app *v1beta2.SparkA
 	portName := getWebUIServicePortName(app)
 	port, err := getWebUIServicePort(app)
 	if err != nil {
-		return nil, fmt.Errorf("invalid Spark UI servicePort: %d", port)
+		return nil, fmt.Errorf("invalid Spark UI servicePort: %w", err)
 	}
 
 	targetPort, err := getWebUITargetPort(app)
 	if err != nil {
-		return nil, fmt.Errorf("invalid Spark UI targetPort: %d", targetPort)
+		return nil, fmt.Errorf("invalid Spark UI targetPort: %w", err)
 	}
 
 	serviceName := util.GetDefaultUIServiceName(app)
@@ -121,7 +121,10 @@ func getWebUITargetPort(app *v1beta2.SparkApplication) (int32, error) {
 	}
 	port, err := strconv.ParseInt(portStr, 10, 32)
 	if err != nil {
-		return common.DefaultSparkWebUIPort, nil
+		return 0, fmt.Errorf("invalid %s %q: %w", common.SparkUIPortKey, portStr, err)
+	}
+	if port < 1 || port > 65535 {
+		return 0, fmt.Errorf("invalid %s %q: port must be between 1 and 65535", common.SparkUIPortKey, portStr)
 	}
 	return int32(port), nil
 }
