@@ -56,6 +56,7 @@ import (
 	logzap "sigs.k8s.io/controller-runtime/pkg/log/zap"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 	ctrlwebhook "sigs.k8s.io/controller-runtime/pkg/webhook"
+	schedulingv1alpha1 "sigs.k8s.io/scheduler-plugins/apis/scheduling/v1alpha1"
 
 	operatortls "github.com/kubeflow/spark-operator/v2/pkg/tls"
 
@@ -350,11 +351,12 @@ func start() {
 		Cache:  newCacheOptions(),
 		Client: client.Options{
 			Cache: &client.CacheOptions{
-				// TODO: If Ingress reconciliation is added, move these to ByObject with a label selector.
+				// TODO: If Ingress or PodGroup reconciliation is added, move these to ByObject with a label selector.
 				// Currently write-only (created with OwnerReferences, no Watches/Owns registered).
 				DisableFor: []client.Object{
 					&networkingv1.Ingress{},
 					&extensionsv1beta1.Ingress{},
+					&schedulingv1alpha1.PodGroup{},
 				},
 			},
 		},
