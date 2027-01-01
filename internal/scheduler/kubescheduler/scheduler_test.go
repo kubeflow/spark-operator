@@ -87,15 +87,27 @@ func TestScheduleCreatesPodGroupAndLabelsApp(t *testing.T) {
 
 func TestScheduleUpdatesExistingPodGroup(t *testing.T) {
 	app := newTestSparkApplication()
+	timeout := int32(60)
 	existing := &schedulingv1alpha1.PodGroup{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:            getPodGroupName(app),
 			Namespace:       app.Namespace,
 			ResourceVersion: "1",
 			Labels:          map[string]string{"existing": "label"},
+			Annotations:     map[string]string{"note": "keep"},
+			Finalizers:      []string{"example.com/keep"},
+			OwnerReferences: []metav1.OwnerReference{
+				{
+					APIVersion: "v1",
+					Kind:       "ConfigMap",
+					Name:       "extra-owner",
+					UID:        types.UID("extra-uid"),
+				},
+			},
 		},
 		Spec: schedulingv1alpha1.PodGroupSpec{
-			MinMember: 5,
+			MinMember:              5,
+			ScheduleTimeoutSeconds: &timeout,
 			MinResources: corev1.ResourceList{
 				corev1.ResourceCPU:    resource.MustParse("100m"),
 				corev1.ResourceMemory: resource.MustParse("100Mi"),
@@ -115,10 +127,57 @@ func TestScheduleUpdatesExistingPodGroup(t *testing.T) {
 
 	assert.Equal(t, int32(1), updated.Spec.MinMember)
 	assertResourceListEqual(t, updated.Spec.MinResources, expectedMinResources(app))
-	require.Len(t, updated.OwnerReferences, 1)
-	assert.Equal(t, app.Name, updated.OwnerReferences[0].Name)
+	require.NotNil(t, updated.Spec.ScheduleTimeoutSeconds)
+	assert.Equal(t, int32(60), *updated.Spec.ScheduleTimeoutSeconds)
+	assert.Equal(t, "label", updated.Labels["existing"])
+	assert.Equal(t, "keep", updated.Annotations["note"])
+	assert.Equal(t, []string{"example.com/keep"}, updated.Finalizers)
+	require.Len(t, updated.OwnerReferences, 2)
+	assert.Equal(t, "extra-owner", updated.OwnerReferences[0].Name)
+	assert.Equal(t, app.Name, updated.OwnerReferences[1].Name)
 	assert.Equal(t, "me", app.Labels["preserve"])
 	assert.Equal(t, getPodGroupName(app), app.Labels[schedulingv1alpha1.PodGroupLabel])
+}
+
+func TestScheduleReplacesStaleControllerOwnerReference(t *testing.T) {
+	app := newTestSparkApplication()
+	app.UID = types.UID("new-app-uid")
+	existing := &schedulingv1alpha1.PodGroup{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:            getPodGroupName(app),
+			Namespace:       app.Namespace,
+			ResourceVersion: "1",
+			Labels:          map[string]string{"existing": "label"},
+			OwnerReferences: []metav1.OwnerReference{
+				{
+					APIVersion: "v1",
+					Kind:       "ConfigMap",
+					Name:       "extra-owner",
+					UID:        types.UID("extra-uid"),
+				},
+				{
+					APIVersion: v1beta2.SchemeGroupVersion.String(),
+					Kind:       "SparkApplication",
+					Name:       app.Name,
+					UID:        types.UID("old-app-uid"),
+					Controller: ptr.To(true),
+				},
+			},
+		},
+	}
+
+	sch, cl := newTestScheduler(t, existing)
+	require.NoError(t, sch.Schedule(app))
+
+	updated := &schedulingv1alpha1.PodGroup{}
+	require.NoError(t, cl.Get(context.Background(), types.NamespacedName{Namespace: app.Namespace, Name: getPodGroupName(app)}, updated))
+
+	assert.Equal(t, "label", updated.Labels["existing"])
+	require.Len(t, updated.OwnerReferences, 2)
+	assert.Equal(t, "extra-owner", updated.OwnerReferences[0].Name)
+	assert.Equal(t, app.UID, updated.OwnerReferences[1].UID)
+	require.NotNil(t, updated.OwnerReferences[1].Controller)
+	assert.True(t, *updated.OwnerReferences[1].Controller)
 }
 
 func TestCleanupDeletesPodGroup(t *testing.T) {
