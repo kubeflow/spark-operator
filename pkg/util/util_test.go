@@ -213,6 +213,10 @@ var _ = Describe("ConvertJavaMemoryStringToK8sMemoryString", func() {
 			"2G ":    "2Gi",
 			"  2G  ": "2Gi",
 			"1024":   "1024",
+			"abcm":   "abcm",
+			"m":      "m",
+			"-1g":    "-1g",
+			"512 mb": "512 mb",
 			"":       "",
 		}
 
