@@ -52,7 +52,18 @@ func TestExtraHandlersEncodedDefaultEndpoint(t *testing.T) {
 }
 
 func TestExtraHandlersInvalidEndpoint(t *testing.T) {
-	for _, endpoint := range []string{"/custom metrics", "/custom\tmetrics", "/custom{metrics", "/{name}/{name}"} {
+	for _, endpoint := range []string{
+		"/custom metrics",
+		"/custom\tmetrics",
+		"/custom{metrics",
+		"/{name}/{name}",
+		"/./metrics",
+		"/a/../metrics",
+		"//metrics",
+		"/metrics/.",
+		"/%2fmetrics",
+		"/%2Fmetrics",
+	} {
 		handlers, err := metrics.ExtraHandlers(endpoint)
 		require.ErrorContains(t, err, "invalid metrics endpoint", "endpoint %q", endpoint)
 		assert.Nil(t, handlers, "endpoint %q", endpoint)
