@@ -152,11 +152,27 @@ func (s *Scheduler) syncPodGroup(podGroup *schedulingv1alpha1.PodGroup) error {
 		return nil
 	}
 
-	podGroup.SetResourceVersion(existing.GetResourceVersion())
+	updated := existing.DeepCopy()
+	updated.Spec.MinMember = podGroup.Spec.MinMember
+	updated.Spec.MinResources = podGroup.Spec.MinResources
+	if len(podGroup.OwnerReferences) > 0 {
+		ref := podGroup.OwnerReferences[0]
+		found := false
+		for i, existingRef := range updated.OwnerReferences {
+			if existingRef.UID == ref.UID && existingRef.Kind == ref.Kind && existingRef.Name == ref.Name && existingRef.APIVersion == ref.APIVersion {
+				updated.OwnerReferences[i] = ref
+				found = true
+				break
+			}
+		}
+		if !found {
+			updated.OwnerReferences = append(updated.OwnerReferences, ref)
+		}
+	}
 
-	if err := s.client.Update(context.TODO(), podGroup); err != nil {
+	if err := s.client.Update(context.TODO(), updated); err != nil {
 		return err
 	}
-	logger.Info("Updated PodGroup", "Name", podGroup.Name, "Namespace", podGroup.Namespace)
+	logger.Info("Updated PodGroup", "Name", updated.Name, "Namespace", updated.Namespace)
 	return nil
 }
