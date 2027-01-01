@@ -115,12 +115,37 @@ func WriteObjectToFile(obj interface{}, filePath string) (err error) {
 	return nil
 }
 
+// isValidMemoryNumber reports whether s is a non-negative decimal number
+// (digits with an optional fractional part), with no sign or spaces.
+func isValidMemoryNumber(s string) bool {
+	if s == "" {
+		return false
+	}
+	seenDigit := false
+	seenDot := false
+	for _, c := range s {
+		switch {
+		case c >= '0' && c <= '9':
+			seenDigit = true
+		case c == '.' && !seenDot:
+			seenDot = true
+		default:
+			return false
+		}
+	}
+	return seenDigit
+}
+
 func ConvertJavaMemoryStringToK8sMemoryString(memory string) string {
 	lower := strings.ToLower(strings.TrimSpace(memory))
 
 	for unit, k8sUnit := range unitMap {
 		if strings.HasSuffix(lower, unit) {
-			return strings.TrimSuffix(lower, unit) + k8sUnit
+			num := strings.TrimSuffix(lower, unit)
+			if !isValidMemoryNumber(num) {
+				return strings.TrimSpace(memory)
+			}
+			return num + k8sUnit
 		}
 	}
 
