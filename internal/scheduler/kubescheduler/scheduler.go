@@ -157,17 +157,22 @@ func (s *Scheduler) syncPodGroup(podGroup *schedulingv1alpha1.PodGroup) error {
 	updated.Spec.MinResources = podGroup.Spec.MinResources
 	if len(podGroup.OwnerReferences) > 0 {
 		ref := podGroup.OwnerReferences[0]
+		filtered := make([]metav1.OwnerReference, 0, len(updated.OwnerReferences)+1)
 		found := false
-		for i, existingRef := range updated.OwnerReferences {
-			if existingRef.UID == ref.UID && existingRef.Kind == ref.Kind && existingRef.Name == ref.Name && existingRef.APIVersion == ref.APIVersion {
-				updated.OwnerReferences[i] = ref
-				found = true
-				break
+		for _, existingRef := range updated.OwnerReferences {
+			if existingRef.Controller != nil && *existingRef.Controller && existingRef.UID != ref.UID {
+				continue
 			}
+			if existingRef.UID == ref.UID && existingRef.Kind == ref.Kind && existingRef.Name == ref.Name && existingRef.APIVersion == ref.APIVersion {
+				existingRef = ref
+				found = true
+			}
+			filtered = append(filtered, existingRef)
 		}
 		if !found {
-			updated.OwnerReferences = append(updated.OwnerReferences, ref)
+			filtered = append(filtered, ref)
 		}
+		updated.OwnerReferences = filtered
 	}
 
 	if err := s.client.Update(context.TODO(), updated); err != nil {
