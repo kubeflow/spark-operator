@@ -231,10 +231,18 @@ func parseJavaMemoryString(s string) (int64, error) {
 			return 0, err
 		}
 		suffix := matches[2]
+		multiplier, present := javaStringSuffixes[suffix]
 		if suffix == "" {
-			return value * javaStringSuffixes["m"], nil
+			multiplier, present = javaStringSuffixes["m"], true
 		}
-		if multiplier, present := javaStringSuffixes[suffix]; present {
+		if present {
+			if value > math.MaxInt64/multiplier {
+				unit := suffix
+				if unit == "" {
+					unit = "m"
+				}
+				return 0, fmt.Errorf("could not parse string '%s' as a Java-style memory value: value overflows int64 bytes; please reduce it to at most %d%s", s, math.MaxInt64/multiplier, unit)
+			}
 			return multiplier * value, nil
 		}
 	} else if javaFractionStringPattern.MatchString(lower) {

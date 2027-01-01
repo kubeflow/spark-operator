@@ -50,7 +50,7 @@ func TestJavaMemoryString(t *testing.T) {
 }
 
 func TestJavaMemoryStringInvalid(t *testing.T) {
-	for _, s := range []string{"", "g", "1.5g", "0.5", "1g1", "10gx", "-1g", "1 g"} {
+	for _, s := range []string{"", "g", "1.5g", "0.5", "1g1", "10gx", "-1g", "1 g", "8192p", "16384p", "8796093022208m", "8796093022208"} {
 		if m, err := parseJavaMemoryString(s); err == nil {
 			t.Errorf("%q: expected an error, got %v bytes", s, m)
 		}
