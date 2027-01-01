@@ -223,6 +223,7 @@ Create the role policy rules for the controller in every Spark job namespace
   - podgroups
   verbs:
   - "*"
+{{- with .Values.controller.batchScheduler.kubeSchedulerNames }}
 {{/* required for the `kube-scheduler` batch scheduler */}}
 - apiGroups:
   - scheduling.x-k8s.io
@@ -233,6 +234,7 @@ Create the role policy rules for the controller in every Spark job namespace
   - create
   - update
   - delete
+{{- end }}
 {{- end }}
 - apiGroups:
   - policy

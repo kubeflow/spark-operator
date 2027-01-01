@@ -612,7 +612,7 @@ tests:
             verbs:
               - patch
 
-  - it: Should grant scheduler-plugins podgroups without list or watch in ClusterRole if `controller.batchScheduler.enable` is true
+  - it: Should grant scheduler-plugins podgroups without list or watch in ClusterRole if `controller.batchScheduler.kubeSchedulerNames` is set
     set:
       spark:
         jobNamespaces:
@@ -620,6 +620,8 @@ tests:
       controller:
         batchScheduler:
           enable: true
+          kubeSchedulerNames:
+            - scheduler-plugins-scheduler
     documentIndex: 0
     asserts:
       - contains:
@@ -634,6 +636,31 @@ tests:
               - create
               - update
               - delete
+
+  - it: Should not grant scheduler-plugins podgroups in ClusterRole if `controller.batchScheduler.kubeSchedulerNames` is empty
+    set:
+      spark:
+        jobNamespaces:
+          - ""
+      controller:
+        batchScheduler:
+          enable: true
+    documentIndex: 0
+    asserts:
+      - contains:
+          path: rules
+          content:
+            apiGroups:
+              - scheduling.incubator.k8s.io
+              - scheduling.sigs.dev
+              - scheduling.volcano.sh
+          any: true
+      - notContains:
+          path: rules
+          content:
+            apiGroups:
+              - scheduling.x-k8s.io
+          any: true
 
   - it: Should not grant scheduler-plugins podgroups in ClusterRole by default
     set:
