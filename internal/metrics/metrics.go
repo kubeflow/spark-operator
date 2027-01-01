@@ -67,7 +67,11 @@ func validateEndpoint(endpoint string) (err error) {
 	if strings.Contains(strings.ToLower(endpoint), "%2f") {
 		return fmt.Errorf("invalid metrics endpoint %q: must not contain encoded slashes", endpoint)
 	}
-	if path.Clean(endpoint) != endpoint {
+	cleaned := path.Clean(endpoint)
+	if strings.HasSuffix(endpoint, "/") && !strings.HasSuffix(cleaned, "/") {
+		cleaned += "/"
+	}
+	if cleaned != endpoint {
 		return fmt.Errorf("invalid metrics endpoint %q: must be a clean path", endpoint)
 	}
 	defer func() {

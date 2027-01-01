@@ -61,6 +61,8 @@ func TestExtraHandlersInvalidEndpoint(t *testing.T) {
 		"/a/../metrics",
 		"//metrics",
 		"/metrics/.",
+		"/metrics/./",
+		"/custom//",
 		"/%2fmetrics",
 		"/%2Fmetrics",
 	} {
@@ -87,4 +89,10 @@ func TestExtraHandlersCustomEndpoint(t *testing.T) {
 		assert.Equal(t, http.StatusOK, recorder.Code)
 		assert.Contains(t, recorder.Body.String(), "spark_operator_extra_handlers_test_total")
 	}
+
+	handlers, err := metrics.ExtraHandlers("/custom-metrics/")
+	require.NoError(t, err)
+	require.Len(t, handlers, 1)
+	_, ok := handlers["/custom-metrics/"]
+	require.True(t, ok)
 }
