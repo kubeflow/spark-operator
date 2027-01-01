@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"path"
 	"strings"
 	"unicode"
 
@@ -62,6 +63,16 @@ func ExtraHandlers(endpoint string) (map[string]http.Handler, error) {
 func validateEndpoint(endpoint string) (err error) {
 	if strings.ContainsFunc(endpoint, unicode.IsSpace) {
 		return fmt.Errorf("invalid metrics endpoint %q: must not contain whitespace", endpoint)
+	}
+	if strings.Contains(strings.ToLower(endpoint), "%2f") {
+		return fmt.Errorf("invalid metrics endpoint %q: must not contain encoded slashes", endpoint)
+	}
+	cleaned := path.Clean(endpoint)
+	if strings.HasSuffix(endpoint, "/") && !strings.HasSuffix(cleaned, "/") {
+		cleaned += "/"
+	}
+	if cleaned != endpoint {
+		return fmt.Errorf("invalid metrics endpoint %q: must be a clean path", endpoint)
 	}
 	defer func() {
 		if r := recover(); r != nil {

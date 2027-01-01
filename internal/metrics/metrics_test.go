@@ -52,7 +52,20 @@ func TestExtraHandlersEncodedDefaultEndpoint(t *testing.T) {
 }
 
 func TestExtraHandlersInvalidEndpoint(t *testing.T) {
-	for _, endpoint := range []string{"/custom metrics", "/custom\tmetrics", "/custom{metrics", "/{name}/{name}"} {
+	for _, endpoint := range []string{
+		"/custom metrics",
+		"/custom\tmetrics",
+		"/custom{metrics",
+		"/{name}/{name}",
+		"/./metrics",
+		"/a/../metrics",
+		"//metrics",
+		"/metrics/.",
+		"/metrics/./",
+		"/custom//",
+		"/%2fmetrics",
+		"/%2Fmetrics",
+	} {
 		handlers, err := metrics.ExtraHandlers(endpoint)
 		require.ErrorContains(t, err, "invalid metrics endpoint", "endpoint %q", endpoint)
 		assert.Nil(t, handlers, "endpoint %q", endpoint)
@@ -76,4 +89,10 @@ func TestExtraHandlersCustomEndpoint(t *testing.T) {
 		assert.Equal(t, http.StatusOK, recorder.Code)
 		assert.Contains(t, recorder.Body.String(), "spark_operator_extra_handlers_test_total")
 	}
+
+	handlers, err := metrics.ExtraHandlers("/custom-metrics/")
+	require.NoError(t, err)
+	require.Len(t, handlers, 1)
+	_, ok := handlers["/custom-metrics/"]
+	require.True(t, ok)
 }
