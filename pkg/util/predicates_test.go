@@ -389,4 +389,38 @@ var _ = Describe("NamespacePredicate", func() {
 			Expect(predicate.Create(e)).To(BeFalse())
 		})
 	})
+
+	Context("Nil event objects", func() {
+		It("should return false instead of panicking on nil objects", func() {
+			nsPred, err := util.NewNamespacePredicate(fakeClient, []string{"default"}, "")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(nsPred.Create(event.CreateEvent{})).To(BeFalse())
+			Expect(nsPred.Update(event.UpdateEvent{})).To(BeFalse())
+			Expect(nsPred.Delete(event.DeleteEvent{})).To(BeFalse())
+			Expect(nsPred.Generic(event.GenericEvent{})).To(BeFalse())
+
+			labelPred := util.NewLabelPredicate(map[string]string{"spark": "enabled"})
+			Expect(labelPred.Create(event.CreateEvent{})).To(BeFalse())
+			Expect(labelPred.Update(event.UpdateEvent{})).To(BeFalse())
+			Expect(labelPred.Delete(event.DeleteEvent{})).To(BeFalse())
+			Expect(labelPred.Generic(event.GenericEvent{})).To(BeFalse())
+		})
+	})
+
+	Context("LabelPredicate empty value matching", func() {
+		It("should not match missing label keys when required value is empty", func() {
+			labelPred := util.NewLabelPredicate(map[string]string{"flag": ""})
+
+			missing := &v1beta2.SparkApplication{ObjectMeta: metav1.ObjectMeta{Name: "missing"}}
+			Expect(labelPred.Create(event.CreateEvent{Object: missing})).To(BeFalse())
+
+			presentEmpty := &v1beta2.SparkApplication{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:   "present-empty",
+					Labels: map[string]string{"flag": ""},
+				},
+			}
+			Expect(labelPred.Create(event.CreateEvent{Object: presentEmpty})).To(BeTrue())
+		})
+	})
 })

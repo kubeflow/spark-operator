@@ -48,40 +48,35 @@ func NewNamespacePredicate(c client.Client, namespaces []string, namespaceSelect
 	}, nil
 }
 
-// Create implements the predicate.Predicate interface.
-func (p *namespacePredicate) Create(e event.CreateEvent) bool {
-	matched, err := p.namespaceMatcher.MatchesWithClient(context.TODO(), p.client, e.Object.GetNamespace())
+func (p *namespacePredicate) matches(obj client.Object) bool {
+	if obj == nil {
+		return false
+	}
+	matched, err := p.namespaceMatcher.MatchesWithClient(context.TODO(), p.client, obj.GetNamespace())
 	if err != nil {
 		return false
 	}
 	return matched
+}
+
+// Create implements the predicate.Predicate interface.
+func (p *namespacePredicate) Create(e event.CreateEvent) bool {
+	return p.matches(e.Object)
 }
 
 // Update implements the predicate.Predicate interface.
 func (p *namespacePredicate) Update(e event.UpdateEvent) bool {
-	matched, err := p.namespaceMatcher.MatchesWithClient(context.TODO(), p.client, e.ObjectNew.GetNamespace())
-	if err != nil {
-		return false
-	}
-	return matched
+	return p.matches(e.ObjectNew)
 }
 
 // Delete implements the predicate.Predicate interface.
 func (p *namespacePredicate) Delete(e event.DeleteEvent) bool {
-	matched, err := p.namespaceMatcher.MatchesWithClient(context.TODO(), p.client, e.Object.GetNamespace())
-	if err != nil {
-		return false
-	}
-	return matched
+	return p.matches(e.Object)
 }
 
 // Generic implements the predicate.Predicate interface.
 func (p *namespacePredicate) Generic(e event.GenericEvent) bool {
-	matched, err := p.namespaceMatcher.MatchesWithClient(context.TODO(), p.client, e.Object.GetNamespace())
-	if err != nil {
-		return false
-	}
-	return matched
+	return p.matches(e.Object)
 }
 
 // namespacePredicate implements the predicate.Predicate interface.
@@ -124,9 +119,12 @@ var _ predicate.Predicate = &LabelPredicate{}
 
 // predicate filters events based on labels.
 func (p *LabelPredicate) predicate(obj client.Object) bool {
+	if obj == nil {
+		return false
+	}
 	labels := obj.GetLabels()
 	for k, v := range p.labels {
-		if labels[k] != v {
+		if actual, ok := labels[k]; !ok || actual != v {
 			return false
 		}
 	}
