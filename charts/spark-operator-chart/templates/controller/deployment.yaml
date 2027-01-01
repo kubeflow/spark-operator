@@ -92,6 +92,11 @@ spec:
         {{- with .Values.controller.uiIngress.annotations }}
         - --ingress-annotations={{ . | toJson }}
         {{- end }}
+        {{- else }}
+        {{- $optOut := "sparkoperator.k8s.io/disable-ingress-nginx-rewrite" }}
+        {{- if eq (get (.Values.controller.uiIngress.annotations | default dict) $optOut | toString) "true" }}
+        - --ingress-annotations={{ dict $optOut "true" | toJson }}
+        {{- end }}
         {{- end }}
         {{- if .Values.controller.batchScheduler.enable }}
         - --enable-batch-scheduler=true

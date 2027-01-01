@@ -333,6 +333,22 @@ tests:
           path: spec.template.spec.containers[?(@.name=="spark-operator-controller")].args
           content: '--ingress-annotations={"cert-manager.io/cluster-issuer":"letsencrypt","kubernetes.io/ingress.class":"nginx"}'
 
+  - it: Should pass only the driver rewrite opt-out when UI Ingress is disabled
+    set:
+      controller:
+        uiIngress:
+          urlFormat: "ui.example.com"
+          annotations:
+            sparkoperator.k8s.io/disable-ingress-nginx-rewrite: "true"
+            example.com/ui-only: "value"
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[?(@.name=="spark-operator-controller")].args
+          content: '--ingress-annotations={"sparkoperator.k8s.io/disable-ingress-nginx-rewrite":"true"}'
+      - notContains:
+          path: spec.template.spec.containers[?(@.name=="spark-operator-controller")].args
+          content: --ingress-url-format=ui.example.com
+
   - it: Should contain `--enable-batch-scheduler` arg if `controller.batchScheduler.enable` is `true`
     set:
       controller:
