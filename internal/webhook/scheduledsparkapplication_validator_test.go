@@ -22,6 +22,7 @@ import (
 	"testing"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/utils/ptr"
 
 	"github.com/kubeflow/spark-operator/v2/api/v1beta2"
 	"github.com/kubeflow/spark-operator/v2/pkg/common"
@@ -124,6 +125,49 @@ func TestScheduledSparkApplicationValidatorSparkConf_UpdateRejected(t *testing.T
 
 	if _, err := validator.ValidateUpdate(context.Background(), oldApp, newApp); err == nil {
 		t.Fatalf("expected sparkConf to be rejected on update, but it was allowed")
+	}
+}
+
+func TestScheduledSparkApplicationValidatorRejectsS3ACredentialReferences(t *testing.T) {
+	validator := NewScheduledSparkApplicationValidator()
+	oldApp := newScheduledSparkApplication()
+	newApp := oldApp.DeepCopy()
+	newApp.Spec.Template.HadoopConf = map[string]string{"fs.s3a.secret.key": "$DUMMY_SECRET"}
+	_, createErr := validator.ValidateCreate(t.Context(), newApp)
+	_, updateErr := validator.ValidateUpdate(t.Context(), oldApp, newApp)
+	for name, err := range map[string]error{"create": createErr, "update": updateErr} {
+		if err == nil || !strings.Contains(err.Error(), "fs.s3a.secret.key") {
+			t.Errorf("%s should reject the S3A credential reference: %v", name, err)
+		}
+	}
+}
+
+func TestScheduledSparkApplicationValidatorSuspendWithInvalidS3ACredentials(t *testing.T) {
+	validator := NewScheduledSparkApplicationValidator()
+	app := newScheduledSparkApplication()
+	app.Spec.Template.SparkConf = map[string]string{"spark.hadoop.fs.s3a.access.key": "$DUMMY_ACCESS"}
+	paused := app.DeepCopy()
+	paused.Spec.Suspend = ptr.To(true)
+	if _, err := validator.ValidateUpdate(t.Context(), app, paused); err != nil {
+		t.Errorf("suspend-only update rejected: %v", err)
+	}
+	if _, err := validator.ValidateCreate(t.Context(), paused); err == nil {
+		t.Error("creating a suspended schedule accepted invalid credentials")
+	}
+	if _, err := validator.ValidateUpdate(t.Context(), paused, app); err == nil {
+		t.Error("resume accepted invalid credentials")
+	}
+	changed := paused.DeepCopy()
+	changed.Spec.Template.SparkConf["spark.hadoop.fs.s3a.access.key"] = "$OTHER_ACCESS"
+	if _, err := validator.ValidateUpdate(t.Context(), app, changed); err == nil {
+		t.Error("suspending with a changed invalid template was allowed")
+	}
+
+	app.Spec.Template.SparkConf = map[string]string{common.SparkMaster: "local"}
+	paused = app.DeepCopy()
+	paused.Spec.Suspend = ptr.To(true)
+	if _, err := validator.ValidateUpdate(t.Context(), app, paused); err == nil {
+		t.Error("suspend-only update bypassed the denied Spark configuration keys")
 	}
 }
 

@@ -647,6 +647,21 @@ func TestExecutorPodTemplateContents(t *testing.T) {
 	}
 }
 
+func TestBuildSparkSubmitArgsRejectsShellCredentialReference(t *testing.T) {
+	app := &v1beta2.SparkApplication{
+		Spec: v1beta2.SparkApplicationSpec{
+			SparkConf: map[string]string{"spark.hadoop.fs.s3a.secret.key": "$DUMMY_SECRET"},
+		},
+	}
+
+	for _, skipPodTemplates := range []bool{false, true} {
+		args, err := buildSparkSubmitArgs(app, skipPodTemplates)
+		if err == nil || !strings.Contains(err.Error(), "uses shell variable syntax") || args != nil {
+			t.Fatalf("skipPodTemplates=%t: expected rejection before building arguments, got %v: %v", skipPodTemplates, args, err)
+		}
+	}
+}
+
 func TestBuildSparkSubmitArgsSkipPodTemplates(t *testing.T) {
 	t.Setenv("KUBERNETES_SERVICE_HOST", "127.0.0.1")
 	t.Setenv("KUBERNETES_SERVICE_PORT", "6443")

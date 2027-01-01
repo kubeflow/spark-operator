@@ -33,6 +33,17 @@ import (
 )
 
 var _ = Describe("Options functions", func() {
+	It("rejects an S3A shell variable reference before building server arguments", func() {
+		conn := &v1alpha1.SparkConnect{
+			Spec: v1alpha1.SparkConnectSpec{
+				HadoopConf: map[string]string{"fs.s3a.bucket.data.session.token": "${DUMMY_TOKEN}"},
+			},
+		}
+		args, err := buildStartConnectServerArgs(conn)
+		Expect(err).To(MatchError(ContainSubstring("uses shell variable syntax")))
+		Expect(args).To(BeNil())
+	})
+
 	Context("imageOption", func() {
 		It("handles nil executor template and falls back to spec.image", func() {
 			image := "apache/spark:3.5.0"
