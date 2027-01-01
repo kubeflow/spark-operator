@@ -21,6 +21,21 @@ import (
 )
 
 func CreateValidMetricNameLabel(prefix, name string) string {
-	// "-" is not a valid character for prometheus metric names or labels.
-	return strings.ReplaceAll(prefix+name, "-", "_")
+	// Prometheus label names must match [a-zA-Z_][a-zA-Z0-9_]*, so map
+	// every other character (including "-" and the "." and "/" found in
+	// Kubernetes label keys such as app.kubernetes.io/name) to "_".
+	var b strings.Builder
+	for _, r := range prefix + name {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '_':
+			b.WriteRune(r)
+		default:
+			b.WriteByte('_')
+		}
+	}
+	out := b.String()
+	if len(out) > 0 && out[0] >= '0' && out[0] <= '9' {
+		out = "_" + out
+	}
+	return out
 }
