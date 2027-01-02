@@ -316,14 +316,15 @@ func (r *Reconciler) shouldStartNextRun(scheduledApp *v1beta2.ScheduledSparkAppl
 		return true, nil
 	}
 
+	// Scheduled runs have an owner reference without the controller flag.
+	isCurrentSchedule := func(owner metav1.OwnerReference) bool {
+		return owner.UID == scheduledApp.UID
+	}
+
 	switch scheduledApp.Spec.ConcurrencyPolicy {
 	case v1beta2.ConcurrencyAllow:
 		return true, nil
 	case v1beta2.ConcurrencyForbid:
-		// Scheduled runs have an owner reference without the controller flag.
-		isCurrentSchedule := func(owner metav1.OwnerReference) bool {
-			return owner.UID == scheduledApp.UID
-		}
 		for _, app := range apps {
 			if !r.hasLastRunFinished(app) && slices.ContainsFunc(app.OwnerReferences, isCurrentSchedule) {
 				return false, nil
@@ -331,9 +332,18 @@ func (r *Reconciler) shouldStartNextRun(scheduledApp *v1beta2.ScheduledSparkAppl
 		}
 		return true, nil
 	case v1beta2.ConcurrencyReplace:
+		// Replace the most recent run that is still active. The newest run may
+		// already have finished while an older one (for example one started under
+		// Allow) is still running.
 		sortSparkApplicationsInPlace(apps)
-		if err := r.killLastRunIfNotFinished(apps[0]); err != nil {
-			return false, err
+		for _, app := range apps {
+			if r.hasLastRunFinished(app) || !slices.ContainsFunc(app.OwnerReferences, isCurrentSchedule) {
+				continue
+			}
+			if err := r.killLastRunIfNotFinished(app); err != nil {
+				return false, err
+			}
+			break
 		}
 		return true, nil
 	}

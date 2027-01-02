@@ -580,5 +580,33 @@ var _ = Describe("ScheduledSparkApplication concurrency policy", func() {
 			Expect(errors.IsNotFound(err)).To(BeTrue())
 			Expect(kubeClient.Get(ctx, client.ObjectKeyFromObject(older), &v1beta2.SparkApplication{})).To(Succeed())
 		})
+
+		It("kills an older active run when the most recent run has finished", func(ctx SpecContext) {
+			schedule.Spec.ConcurrencyPolicy = v1beta2.ConcurrencyReplace
+			newer.Status.AppState.State = v1beta2.ApplicationStateCompleted
+			kubeClient := fake.NewClientBuilder().WithScheme(k8sClient.Scheme()).WithObjects(older, newer).Build()
+			r := &Reconciler{client: kubeClient}
+
+			allowed, err := r.shouldStartNextRun(schedule)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(allowed).To(BeTrue())
+
+			err = kubeClient.Get(ctx, client.ObjectKeyFromObject(older), &v1beta2.SparkApplication{})
+			Expect(errors.IsNotFound(err)).To(BeTrue())
+			Expect(kubeClient.Get(ctx, client.ObjectKeyFromObject(newer), &v1beta2.SparkApplication{})).To(Succeed())
+		})
+
+		It("does not kill an active run owned by a previous schedule with the same name", func(ctx SpecContext) {
+			schedule.Spec.ConcurrencyPolicy = v1beta2.ConcurrencyReplace
+			newer.Status.AppState.State = v1beta2.ApplicationStateCompleted
+			older.OwnerReferences[0].UID = "previous"
+			kubeClient := fake.NewClientBuilder().WithScheme(k8sClient.Scheme()).WithObjects(older, newer).Build()
+			r := &Reconciler{client: kubeClient}
+
+			allowed, err := r.shouldStartNextRun(schedule)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(allowed).To(BeTrue())
+			Expect(kubeClient.Get(ctx, client.ObjectKeyFromObject(older), &v1beta2.SparkApplication{})).To(Succeed())
+		})
 	})
 })
