@@ -1003,10 +1003,10 @@ func (r *Reconciler) submitSparkApplication(ctx context.Context, app *v1beta2.Sp
 		return
 	}
 
-	if util.PrometheusMonitoringEnabled(app) {
-		logger.Info("Configure Prometheus monitoring for SparkApplication")
+	if util.MonitoringEnabled(app) {
+		logger.Info("Configure monitoring for SparkApplication")
 		if err := configPrometheusMonitoring(ctx, app, r.client); err != nil {
-			submitErr = fmt.Errorf("failed to configure Prometheus monitoring: %v", err)
+			submitErr = fmt.Errorf("failed to configure monitoring: %v", err)
 			return
 		}
 	}

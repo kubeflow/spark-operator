@@ -370,9 +370,7 @@ func getConfigMapVolumeName(configMapName string) string {
 }
 
 func addPrometheusConfig(pod *corev1.Pod, app *v1beta2.SparkApplication) error {
-	// Skip if Prometheus Monitoring is not enabled or an in-container ConfigFile is used,
-	// in which cases a Prometheus ConfigMap won't be created.
-	if !util.PrometheusMonitoringEnabled(app) || (util.HasMetricsPropertiesFile(app) && util.HasPrometheusConfigFile(app)) {
+	if !util.PrometheusConfigMapRequired(app) {
 		return nil
 	}
 
@@ -386,6 +384,19 @@ func addPrometheusConfig(pod *corev1.Pod, app *v1beta2.SparkApplication) error {
 	name := util.GetPrometheusConfigMapName(app)
 	volumeName := getConfigMapVolumeName(name)
 	mountPath := common.PrometheusConfigMapMountPath
+
+	if err := addConfigMapVolume(pod, name, volumeName); err != nil {
+		return err
+	}
+
+	if err := addConfigMapVolumeMount(pod, volumeName, mountPath); err != nil {
+		return fmt.Errorf("failed to mount volume %s in path %s: %v", volumeName, mountPath, err)
+	}
+
+	if !util.PrometheusMonitoringEnabled(app) {
+		return nil
+	}
+
 	promPort := common.DefaultPrometheusJavaAgentPort
 	if app.Spec.Monitoring.Prometheus.Port != nil {
 		promPort = *app.Spec.Monitoring.Prometheus.Port
@@ -394,14 +405,6 @@ func addPrometheusConfig(pod *corev1.Pod, app *v1beta2.SparkApplication) error {
 	promPortName := common.DefaultPrometheusPortName
 	if app.Spec.Monitoring.Prometheus.PortName != nil {
 		promPortName = *app.Spec.Monitoring.Prometheus.PortName
-	}
-
-	if err := addConfigMapVolume(pod, name, volumeName); err != nil {
-		return err
-	}
-
-	if err := addConfigMapVolumeMount(pod, volumeName, mountPath); err != nil {
-		return fmt.Errorf("failed to mount volume %s in path %s: %v", volumeName, mountPath, err)
 	}
 
 	if err := addContainerPort(pod, promPort, promProtocol, promPortName); err != nil {

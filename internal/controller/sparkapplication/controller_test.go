@@ -50,7 +50,7 @@ type recordingSubmitter struct {
 }
 
 func (s *recordingSubmitter) Submit(_ context.Context, app *v1beta2.SparkApplication) error {
-	s.submitted = app
+	s.submitted = app.DeepCopy()
 	return nil
 }
 
@@ -712,6 +712,64 @@ var _ = Describe("SparkApplication Controller", func() {
 			Expect(submitter.submitted).NotTo(BeNil())
 			Expect(submitter.submitted.Spec.Driver.ServiceAccount).To(BeNil())
 			Expect(submitter.submitted.Spec.Driver.Template.Spec.ServiceAccountName).To(Equal("template-service-account"))
+		})
+	})
+
+	Context("When reconciling a new SparkApplication with metricsProperties and no Prometheus", func() {
+		ctx := context.Background()
+		key := types.NamespacedName{Name: "test-metrics-properties", Namespace: "default"}
+
+		BeforeEach(func() {
+			By("Creating a test SparkApplication")
+			app := &v1beta2.SparkApplication{
+				ObjectMeta: metav1.ObjectMeta{Name: key.Name, Namespace: key.Namespace},
+				Spec: v1beta2.SparkApplicationSpec{
+					MainApplicationFile: ptr.To("local:///dummy.jar"),
+					Monitoring: &v1beta2.MonitoringSpec{
+						ExposeDriverMetrics: true,
+						MetricsProperties:   ptr.To("*.sink.graphite.host=graphite"),
+					},
+				},
+			}
+			v1beta2.SetSparkApplicationDefaults(app)
+			Expect(k8sClient.Create(ctx, app)).To(Succeed())
+		})
+
+		AfterEach(func() {
+			app := &v1beta2.SparkApplication{}
+			Expect(k8sClient.Get(ctx, key, app)).To(Succeed())
+
+			By("Deleting the created test SparkApplication")
+			Expect(k8sClient.Delete(ctx, app)).To(Succeed())
+
+			configMap := &corev1.ConfigMap{
+				ObjectMeta: metav1.ObjectMeta{Name: util.GetPrometheusConfigMapName(app), Namespace: key.Namespace},
+			}
+			Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, configMap))).To(Succeed())
+		})
+
+		It("Should create the ConfigMap and point Spark at it", func() {
+			By("Reconciling the created test SparkApplication")
+			submitter := &recordingSubmitter{}
+			reconciler := sparkapplication.NewReconciler(
+				nil,
+				k8sClient.Scheme(),
+				k8sClient,
+				events.NewFakeRecorder(3),
+				nil,
+				submitter,
+				sparkapplication.Options{Namespaces: []string{key.Namespace}},
+			)
+			_, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+			Expect(err).NotTo(HaveOccurred())
+
+			Expect(submitter.submitted).NotTo(BeNil())
+			Expect(submitter.submitted.Spec.SparkConf).To(HaveKeyWithValue("spark.metrics.conf", "/etc/metrics/conf/metrics.properties"))
+
+			configMap := &corev1.ConfigMap{}
+			configMapKey := types.NamespacedName{Name: util.GetPrometheusConfigMapName(submitter.submitted), Namespace: key.Namespace}
+			Expect(k8sClient.Get(ctx, configMapKey, configMap)).To(Succeed())
+			Expect(configMap.Data).To(Equal(map[string]string{common.MetricsPropertiesKey: "*.sink.graphite.host=graphite"}))
 		})
 	})
 
