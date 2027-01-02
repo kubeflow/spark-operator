@@ -132,6 +132,30 @@ jobs:
       - name: Run go unit tests
         run: make unit-test
 
+      - name: Publish unit test coverage summary
+        run: |
+          set -euo pipefail
+          summary=$(go tool cover -func=cover.out)
+          total=$(printf '%s\n' "$summary" | awk '/^total:/ {print $NF}')
+          if [ -z "$total" ]; then
+            echo "Failed to extract total coverage from cover.out" >&2
+            exit 1
+          fi
+          echo "Total statement coverage (excluding pkg/client/** and zz_generated*): ${total}"
+          {
+            echo "### Go Unit Test Coverage"
+            echo ""
+            echo "Total statement coverage (excluding \`pkg/client/**\` and \`zz_generated*\`): **${total}**"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload unit test coverage report
+        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
+        with:
+          name: unit-test-coverage
+          path: cover.html
+          if-no-files-found: error
+          retention-days: 7
+
       - name: Build Spark operator
         run: make build-operator
 

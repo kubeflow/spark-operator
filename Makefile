@@ -211,6 +211,11 @@ unit-test: setup-envtest ## Run unit tests.
 	@echo "Running unit tests..."
 	KUBEBUILDER_ASSETS="$(shell $(ENVTEST) use $(ENVTEST_K8S_VERSION) --bin-dir $(LOCALBIN) -p path)" \
 	go test $(shell go list ./... | grep -v -e /drift) -coverprofile cover.out
+	@echo "Filtering generated files from coverage profile..."
+	tmp=$$(mktemp cover.out.XXXXXX); \
+	trap 'rm -f "$$tmp"' EXIT; \
+	awk -v mod="$(MODULE_PATH)" 'NR == 1 { print; next } { f = $$1; sub(/:.*/, "", f); if (index(f, mod "/pkg/client/") == 1) next; sub(/.*\//, "", f); if (f ~ /^zz_generated/) next; print }' cover.out > "$$tmp"; \
+	mv "$$tmp" cover.out
 	@echo "Generating HTML coverage report..."
 	go tool cover -html=cover.out -o cover.html
 	@echo "Coverage report available at cover.html"
