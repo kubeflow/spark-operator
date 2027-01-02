@@ -395,13 +395,24 @@ func TestConfigPrometheusMonitoring_RecreatedAppOwnsExistingConfigMap(t *testing
 	fakeClient := fake.NewFakeClient()
 	assert.NoError(t, configPrometheusMonitoring(context.TODO(), newApp("old-uid"), fakeClient))
 	app := newApp("new-uid")
-	assert.NoError(t, configPrometheusMonitoring(context.TODO(), app, fakeClient))
-
-	configMap := &corev1.ConfigMap{}
 	key := client.ObjectKey{Namespace: app.Namespace, Name: util.GetPrometheusConfigMapName(app)}
+
+	// Something else that still needs the ConfigMap owns it too, without controlling it.
+	configMap := &corev1.ConfigMap{}
 	assert.NoError(t, fakeClient.Get(context.TODO(), key, configMap))
-	assert.Equal(t, []metav1.OwnerReference{util.GetOwnerReference(app)}, configMap.OwnerReferences,
-		"ConfigMap should be owned by the recreated app, or it is garbage collected with the old one")
+	secondOwner := metav1.OwnerReference{APIVersion: "v1", Kind: "ConfigMap", Name: "second-owner", UID: "second-uid"}
+	configMap.OwnerReferences = append(configMap.OwnerReferences, secondOwner)
+	assert.NoError(t, fakeClient.Update(context.TODO(), configMap))
+
+	// Submitting the app again must not add it twice.
+	for range 2 {
+		assert.NoError(t, configPrometheusMonitoring(context.TODO(), app, fakeClient))
+
+		configMap = &corev1.ConfigMap{}
+		assert.NoError(t, fakeClient.Get(context.TODO(), key, configMap))
+		assert.ElementsMatch(t, []metav1.OwnerReference{util.GetOwnerReference(app), secondOwner}, configMap.OwnerReferences,
+			"the recreated app should replace the old one, and the second owner should stay")
+	}
 }
 
 // staleCacheClient wraps a client.Client and answers Get for a ConfigMap from cached, like an informer

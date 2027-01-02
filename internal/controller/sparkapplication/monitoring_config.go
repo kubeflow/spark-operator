@@ -25,6 +25,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/util/retry"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
@@ -57,10 +58,11 @@ func configPrometheusMonitoring(ctx context.Context, app *v1beta2.SparkApplicati
 				// The ConfigMap may be left over from a deleted app of the same name. Take ownership of it,
 				// or it is garbage collected with that app while this one still needs it.
 				// A ConfigMap that another kind controls, such as a SparkConnect, keeps its owner.
+				// Owners that do not control it always stay, as they may still need it.
 				previousOwners := cm.OwnerReferences
 				owner := metav1.GetControllerOf(cm)
 				if owner == nil || owner.Kind == configMap.OwnerReferences[0].Kind {
-					cm.OwnerReferences = configMap.OwnerReferences
+					cm.OwnerReferences = replaceController(cm.OwnerReferences, configMap.OwnerReferences[0])
 				}
 				err = c.Update(ctx, cm)
 				if errors.IsForbidden(err) {
@@ -196,4 +198,15 @@ func buildPrometheusConfigMap(app *v1beta2.SparkApplication, prometheusConfigMap
 		},
 		Data: configMapData,
 	}
+}
+
+// replaceController returns owners with controller in place of the one that controls the object now, if any.
+func replaceController(owners []metav1.OwnerReference, controller metav1.OwnerReference) []metav1.OwnerReference {
+	replaced := make([]metav1.OwnerReference, 0, len(owners)+1)
+	for _, owner := range owners {
+		if owner.UID != controller.UID && !ptr.Deref(owner.Controller, false) {
+			replaced = append(replaced, owner)
+		}
+	}
+	return append(replaced, controller)
 }
