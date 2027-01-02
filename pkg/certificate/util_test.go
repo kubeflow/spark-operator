@@ -56,3 +56,50 @@ func TestNewSignedServerCert(t *testing.T) {
 		t.Error("server certificate is nil")
 	}
 }
+
+func TestNewSignedServerCert_NotAfterRespectsNotBeforeAndCA(t *testing.T) {
+	caKey, err := rsa.GenerateKey(rand.Reader, common.RSAKeySize)
+	if err != nil {
+		t.Fatalf("failed to generate CA key: %v", err)
+	}
+	serverKey, err := rsa.GenerateKey(rand.Reader, common.RSAKeySize)
+	if err != nil {
+		t.Fatalf("failed to generate server key: %v", err)
+	}
+
+	t.Run("clamped to CA NotAfter", func(t *testing.T) {
+		now := time.Now().UTC().Truncate(time.Second)
+		caCert := &x509.Certificate{
+			NotBefore: now,
+			NotAfter:  now.Add(10 * 365 * 24 * time.Hour),
+		}
+		cfg := cert.Config{
+			CommonName:   "test-server",
+			Organization: []string{"test-org"},
+			NotBefore:    now,
+		}
+		serverCert, err := certificate.NewSignedServerCert(cfg, caKey, caCert, serverKey)
+		if err != nil {
+			t.Fatalf("failed to generate signed server certificate: %v", err)
+		}
+		if serverCert.NotAfter.After(caCert.NotAfter) {
+			t.Fatalf("server cert NotAfter (%v) exceeds CA NotAfter (%v)", serverCert.NotAfter, caCert.NotAfter)
+		}
+	})
+
+	t.Run("future NotBefore yields valid window", func(t *testing.T) {
+		future := time.Now().UTC().Truncate(time.Second).AddDate(11, 0, 0)
+		cfg := cert.Config{
+			CommonName:   "test-server",
+			Organization: []string{"test-org"},
+			NotBefore:    future,
+		}
+		serverCert, err := certificate.NewSignedServerCert(cfg, caKey, &x509.Certificate{}, serverKey)
+		if err != nil {
+			t.Fatalf("failed to generate signed server certificate: %v", err)
+		}
+		if !serverCert.NotAfter.After(serverCert.NotBefore) {
+			t.Fatalf("server cert NotAfter (%v) must be after NotBefore (%v)", serverCert.NotAfter, serverCert.NotBefore)
+		}
+	})
+}

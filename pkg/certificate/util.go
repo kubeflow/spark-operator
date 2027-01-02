@@ -52,6 +52,10 @@ func NewSignedServerCert(cfg cert.Config, caKey *rsa.PrivateKey, caCert *x509.Ce
 	if !cfg.NotBefore.IsZero() {
 		notBefore = cfg.NotBefore.UTC()
 	}
+	notAfter := notBefore.AddDate(10, 0, 0)
+	if caCert != nil && !caCert.NotAfter.IsZero() && notAfter.After(caCert.NotAfter) {
+		notAfter = caCert.NotAfter
+	}
 
 	// Create a certificate template for webhook server
 	certTmpl := x509.Certificate{
@@ -63,7 +67,7 @@ func NewSignedServerCert(cfg cert.Config, caKey *rsa.PrivateKey, caCert *x509.Ce
 		DNSNames:              cfg.AltNames.DNSNames,
 		IPAddresses:           cfg.AltNames.IPs,
 		NotBefore:             notBefore,
-		NotAfter:              now.AddDate(10, 0, 0),
+		NotAfter:              notAfter,
 		KeyUsage:              x509.KeyUsageContentCommitment | x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment,
 		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth},
 		BasicConstraintsValid: true,
