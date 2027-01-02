@@ -288,6 +288,23 @@ func PrometheusMonitoringEnabled(app *v1beta2.SparkApplication) bool {
 	return app.Spec.Monitoring != nil && app.Spec.Monitoring.Prometheus != nil
 }
 
+// MonitoringEnabled returns if the operator needs to configure the Spark metric system, with or without Prometheus.
+func MonitoringEnabled(app *v1beta2.SparkApplication) bool {
+	if PrometheusMonitoringEnabled(app) {
+		return true
+	}
+	return (ExposeDriverMetrics(app) || ExposeExecutorMetrics(app)) &&
+		(HasMetricsProperties(app) || HasMetricsPropertiesFile(app))
+}
+
+// PrometheusConfigMapRequired returns if the metrics or the Prometheus configuration comes from a generated ConfigMap.
+func PrometheusConfigMapRequired(app *v1beta2.SparkApplication) bool {
+	if PrometheusMonitoringEnabled(app) {
+		return !HasMetricsPropertiesFile(app) || !HasPrometheusConfigFile(app)
+	}
+	return app.Spec.Monitoring != nil && HasMetricsProperties(app) && !HasMetricsPropertiesFile(app)
+}
+
 // HasPrometheusConfigFile returns if Prometheus monitoring uses a configuration file in the container.
 func HasPrometheusConfigFile(app *v1beta2.SparkApplication) bool {
 	return PrometheusMonitoringEnabled(app) &&

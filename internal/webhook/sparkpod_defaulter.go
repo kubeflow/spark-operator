@@ -20,6 +20,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"fmt"
+	"path"
 	"reflect"
 	"slices"
 	"strings"
@@ -28,6 +29,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
@@ -370,9 +372,7 @@ func getConfigMapVolumeName(configMapName string) string {
 }
 
 func addPrometheusConfig(pod *corev1.Pod, app *v1beta2.SparkApplication) error {
-	// Skip if Prometheus Monitoring is not enabled or an in-container ConfigFile is used,
-	// in which cases a Prometheus ConfigMap won't be created.
-	if !util.PrometheusMonitoringEnabled(app) || (util.HasMetricsPropertiesFile(app) && util.HasPrometheusConfigFile(app)) {
+	if !util.PrometheusConfigMapRequired(app) {
 		return nil
 	}
 
@@ -386,6 +386,11 @@ func addPrometheusConfig(pod *corev1.Pod, app *v1beta2.SparkApplication) error {
 	name := util.GetPrometheusConfigMapName(app)
 	volumeName := getConfigMapVolumeName(name)
 	mountPath := common.PrometheusConfigMapMountPath
+
+	if !util.PrometheusMonitoringEnabled(app) {
+		return addMetricsConfigMap(pod, name, volumeName, mountPath)
+	}
+
 	promPort := common.DefaultPrometheusJavaAgentPort
 	if app.Spec.Monitoring.Prometheus.Port != nil {
 		promPort = *app.Spec.Monitoring.Prometheus.Port
@@ -409,6 +414,35 @@ func addPrometheusConfig(pod *corev1.Pod, app *v1beta2.SparkApplication) error {
 	}
 
 	return nil
+}
+
+// addMetricsConfigMap mounts the ConfigMap with the metrics properties of an application without Prometheus.
+// Applications submitted by an operator version that ignored these properties have no such ConfigMap and may
+// mount their own files at the same path. Their new executors must still start.
+func addMetricsConfigMap(pod *corev1.Pod, name string, volumeName string, mountPath string) error {
+	i := findContainer(pod)
+	if i < 0 {
+		return fmt.Errorf("failed to add metrics ConfigMap as Spark container not found")
+	}
+	if slices.ContainsFunc(pod.Spec.Containers[i].VolumeMounts, func(m corev1.VolumeMount) bool {
+		return path.Clean(m.MountPath) == mountPath
+	}) {
+		return nil
+	}
+
+	volume := corev1.Volume{
+		Name: volumeName,
+		VolumeSource: corev1.VolumeSource{
+			ConfigMap: &corev1.ConfigMapVolumeSource{
+				LocalObjectReference: corev1.LocalObjectReference{Name: name},
+				Optional:             ptr.To(true),
+			},
+		},
+	}
+	if err := addVolume(pod, volume); err != nil {
+		return err
+	}
+	return addConfigMapVolumeMount(pod, volumeName, mountPath)
 }
 
 func addContainerPorts(pod *corev1.Pod, app *v1beta2.SparkApplication) error {

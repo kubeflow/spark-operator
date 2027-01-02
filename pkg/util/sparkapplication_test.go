@@ -367,6 +367,43 @@ var _ = Describe("GetDriverIngressServiceName", func() {
 	})
 })
 
+var _ = Describe("MonitoringEnabled", func() {
+	DescribeTable("should return whether the metric system needs to be configured",
+		func(monitoring *v1beta2.MonitoringSpec, expected bool) {
+			app := &v1beta2.SparkApplication{Spec: v1beta2.SparkApplicationSpec{Monitoring: monitoring}}
+			Expect(util.MonitoringEnabled(app)).To(Equal(expected))
+		},
+		Entry("no monitoring", nil, false),
+		Entry("Prometheus", &v1beta2.MonitoringSpec{Prometheus: &v1beta2.PrometheusSpec{}}, true),
+		Entry("metricsProperties for the driver", &v1beta2.MonitoringSpec{ExposeDriverMetrics: true, MetricsProperties: ptr.To("a=b")}, true),
+		Entry("metricsProperties for the executors", &v1beta2.MonitoringSpec{ExposeExecutorMetrics: true, MetricsProperties: ptr.To("a=b")}, true),
+		Entry("metricsPropertiesFile for the driver", &v1beta2.MonitoringSpec{ExposeDriverMetrics: true, MetricsPropertiesFile: ptr.To("/metrics.properties")}, true),
+		Entry("metricsProperties with no metrics exposed", &v1beta2.MonitoringSpec{MetricsProperties: ptr.To("a=b")}, false),
+		Entry("metrics exposed with nothing to configure", &v1beta2.MonitoringSpec{ExposeDriverMetrics: true, ExposeExecutorMetrics: true}, false),
+	)
+})
+
+var _ = Describe("PrometheusConfigMapRequired", func() {
+	metricsPropertiesFile := ptr.To("/metrics.properties")
+	prometheusConfigFile := &v1beta2.PrometheusSpec{ConfigFile: ptr.To("/prometheus.yaml")}
+
+	DescribeTable("should return whether a configuration comes from the generated ConfigMap",
+		func(monitoring *v1beta2.MonitoringSpec, expected bool) {
+			app := &v1beta2.SparkApplication{Spec: v1beta2.SparkApplicationSpec{Monitoring: monitoring}}
+			Expect(util.PrometheusConfigMapRequired(app)).To(Equal(expected))
+		},
+		Entry("no monitoring", nil, false),
+		Entry("Prometheus", &v1beta2.MonitoringSpec{Prometheus: &v1beta2.PrometheusSpec{}}, true),
+		Entry("Prometheus with configFile", &v1beta2.MonitoringSpec{Prometheus: prometheusConfigFile}, true),
+		Entry("Prometheus with metricsPropertiesFile", &v1beta2.MonitoringSpec{MetricsPropertiesFile: metricsPropertiesFile, Prometheus: &v1beta2.PrometheusSpec{}}, true),
+		Entry("Prometheus with both files", &v1beta2.MonitoringSpec{MetricsPropertiesFile: metricsPropertiesFile, Prometheus: prometheusConfigFile}, false),
+		Entry("metricsProperties", &v1beta2.MonitoringSpec{MetricsProperties: ptr.To("a=b")}, true),
+		Entry("metricsPropertiesFile", &v1beta2.MonitoringSpec{MetricsPropertiesFile: metricsPropertiesFile}, false),
+		Entry("metricsProperties and metricsPropertiesFile", &v1beta2.MonitoringSpec{MetricsProperties: ptr.To("a=b"), MetricsPropertiesFile: metricsPropertiesFile}, false),
+		Entry("nothing to configure", &v1beta2.MonitoringSpec{ExposeDriverMetrics: true}, false),
+	)
+})
+
 var _ = Describe("IsDriverTerminated", func() {
 	It("Should check whether driver is terminated", func() {
 		Expect(util.IsDriverTerminated(v1beta2.DriverStatePending)).To(BeFalse())

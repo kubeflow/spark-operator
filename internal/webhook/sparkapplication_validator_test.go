@@ -597,7 +597,18 @@ func TestSparkApplicationValidatorValidateCreate_ConfigMapNames(t *testing.T) {
 				}
 				app.Spec.Driver.ConfigMaps = []v1beta2.NamePath{{Name: "other-conf", Path: "/etc/metrics/conf"}}
 			},
-			wantErrors: []string{`spec.driver.configMaps[0].path has mount path "/etc/metrics/conf" reserved for monitoring.prometheus`},
+			wantErrors: []string{`spec.driver.configMaps[0].path has mount path "/etc/metrics/conf" reserved for monitoring`},
+		},
+		{
+			name: "driver ConfigMap mount path collides with metricsProperties ConfigMap",
+			mutate: func(app *v1beta2.SparkApplication) {
+				app.Spec.Monitoring = &v1beta2.MonitoringSpec{
+					ExposeDriverMetrics: true,
+					MetricsProperties:   ptr.To("a=b"),
+				}
+				app.Spec.Driver.ConfigMaps = []v1beta2.NamePath{{Name: "other-conf", Path: "/etc/metrics/conf"}}
+			},
+			wantErrors: []string{`spec.driver.configMaps[0].path has mount path "/etc/metrics/conf" reserved for monitoring`},
 		},
 		{
 			name: "executor ConfigMap mount path matching Prometheus path is fine when executor metrics are not exposed",

@@ -28,6 +28,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/validation"
+	"k8s.io/utils/ptr"
 
 	"github.com/kubeflow/spark-operator/v2/api/v1beta2"
 	"github.com/kubeflow/spark-operator/v2/pkg/common"
@@ -840,6 +841,135 @@ func TestPatchSparkPod_PrometheusConfigMap(t *testing.T) {
 				assert.Equal(t, common.PrometheusConfigMapMountPath, modifiedPod.Spec.Containers[0].VolumeMounts[0].MountPath)
 			})
 		}
+	}
+}
+
+func TestPatchSparkPod_MonitoringWithoutPrometheus(t *testing.T) {
+	tests := []struct {
+		name         string
+		role         string
+		monitoring   *v1beta2.MonitoringSpec
+		expectVolume bool
+	}{
+		{
+			name:         "driver with metricsProperties",
+			role:         common.SparkRoleDriver,
+			monitoring:   &v1beta2.MonitoringSpec{ExposeDriverMetrics: true, MetricsProperties: ptr.To("a=b")},
+			expectVolume: true,
+		},
+		{
+			name:         "executor with metricsProperties",
+			role:         common.SparkRoleExecutor,
+			monitoring:   &v1beta2.MonitoringSpec{ExposeExecutorMetrics: true, MetricsProperties: ptr.To("a=b")},
+			expectVolume: true,
+		},
+		{
+			name:       "executor metrics not exposed",
+			role:       common.SparkRoleExecutor,
+			monitoring: &v1beta2.MonitoringSpec{ExposeDriverMetrics: true, MetricsProperties: ptr.To("a=b")},
+		},
+		{
+			name:       "driver with metricsPropertiesFile",
+			role:       common.SparkRoleDriver,
+			monitoring: &v1beta2.MonitoringSpec{ExposeDriverMetrics: true, MetricsPropertiesFile: ptr.To("/opt/metrics.properties")},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			app := &v1beta2.SparkApplication{
+				ObjectMeta: metav1.ObjectMeta{Name: "spark-test", UID: "spark-test-1"},
+				Spec:       v1beta2.SparkApplicationSpec{Monitoring: tt.monitoring},
+			}
+			pod := &corev1.Pod{
+				ObjectMeta: metav1.ObjectMeta{
+					Name: "spark-pod",
+					Labels: map[string]string{
+						common.LabelSparkRole:               tt.role,
+						common.LabelLaunchedBySparkOperator: "true",
+					},
+				},
+				Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "spark", Image: "spark:latest"}}},
+			}
+
+			modifiedPod, err := getModifiedPod(pod, app)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			assert.Empty(t, modifiedPod.Spec.Containers[0].Ports)
+			if !tt.expectVolume {
+				assert.Empty(t, modifiedPod.Spec.Volumes)
+				assert.Empty(t, modifiedPod.Spec.Containers[0].VolumeMounts)
+				return
+			}
+			assert.Len(t, modifiedPod.Spec.Volumes, 1)
+			assert.Equal(t, util.GetPrometheusConfigMapName(app), modifiedPod.Spec.Volumes[0].ConfigMap.Name)
+			assert.Equal(t, ptr.To(true), modifiedPod.Spec.Volumes[0].ConfigMap.Optional)
+			assert.Len(t, modifiedPod.Spec.Containers[0].VolumeMounts, 1)
+			assert.Equal(t, common.PrometheusConfigMapMountPath, modifiedPod.Spec.Containers[0].VolumeMounts[0].MountPath)
+		})
+	}
+}
+
+func TestPatchSparkPod_MonitoringWithoutPrometheusKeepsOwnMount(t *testing.T) {
+	const ownVolume = "own-metrics"
+	tests := []struct {
+		name     string
+		volumes  []corev1.Volume
+		executor v1beta2.ExecutorSpec
+		// The name of the volume that must stay mounted at the metrics path.
+		expectedVolume string
+	}{
+		{
+			name: "configMaps",
+			executor: v1beta2.ExecutorSpec{SparkPodSpec: v1beta2.SparkPodSpec{
+				ConfigMaps: []v1beta2.NamePath{{Name: ownVolume, Path: common.PrometheusConfigMapMountPath}},
+			}},
+			expectedVolume: getConfigMapVolumeName(ownVolume),
+		},
+		{
+			name: "volumeMounts with a trailing slash",
+			volumes: []corev1.Volume{
+				{Name: ownVolume, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
+			},
+			executor: v1beta2.ExecutorSpec{SparkPodSpec: v1beta2.SparkPodSpec{
+				VolumeMounts: []corev1.VolumeMount{{Name: ownVolume, MountPath: common.PrometheusConfigMapMountPath + "/"}},
+			}},
+			expectedVolume: ownVolume,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			app := &v1beta2.SparkApplication{
+				ObjectMeta: metav1.ObjectMeta{Name: "spark-test", UID: "spark-test-1"},
+				Spec: v1beta2.SparkApplicationSpec{
+					Volumes:    tt.volumes,
+					Executor:   tt.executor,
+					Monitoring: &v1beta2.MonitoringSpec{ExposeExecutorMetrics: true, MetricsProperties: ptr.To("a=b")},
+				},
+			}
+			pod := &corev1.Pod{
+				ObjectMeta: metav1.ObjectMeta{
+					Name: "spark-pod",
+					Labels: map[string]string{
+						common.LabelSparkRole:               common.SparkRoleExecutor,
+						common.LabelLaunchedBySparkOperator: "true",
+					},
+				},
+				Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "spark", Image: "spark:latest"}}},
+			}
+
+			modifiedPod, err := getModifiedPod(pod, app)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			assert.Len(t, modifiedPod.Spec.Volumes, 1)
+			assert.Len(t, modifiedPod.Spec.Containers[0].VolumeMounts, 1)
+			assert.Equal(t, tt.expectedVolume, modifiedPod.Spec.Containers[0].VolumeMounts[0].Name)
+		})
 	}
 }
 

@@ -67,14 +67,14 @@ func reservedConfigMapMountPaths(spec *v1beta2.SparkApplicationSpec, isDriver bo
 		reserved[common.DefaultHadoopConfDir] = "hadoopConfigMap"
 	}
 	if prometheusConfigMapMounted(spec, isDriver) {
-		reserved[common.PrometheusConfigMapMountPath] = "monitoring.prometheus"
+		reserved[common.PrometheusConfigMapMountPath] = "monitoring"
 	}
 	return reserved
 }
 
 func prometheusConfigMapMounted(spec *v1beta2.SparkApplicationSpec, isDriver bool) bool {
 	app := &v1beta2.SparkApplication{Spec: *spec}
-	if !util.PrometheusMonitoringEnabled(app) || (util.HasMetricsPropertiesFile(app) && util.HasPrometheusConfigFile(app)) {
+	if !util.PrometheusConfigMapRequired(app) {
 		return false
 	}
 	if isDriver {

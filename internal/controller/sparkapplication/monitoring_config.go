@@ -40,8 +40,7 @@ func configPrometheusMonitoring(ctx context.Context, app *v1beta2.SparkApplicati
 		port = *app.Spec.Monitoring.Prometheus.Port
 	}
 
-	// If one or both of the metricsPropertiesFile and Prometheus.ConfigFile are not set
-	if !util.HasMetricsPropertiesFile(app) || !util.HasPrometheusConfigFile(app) {
+	if util.PrometheusConfigMapRequired(app) {
 		configMapName := util.GetPrometheusConfigMapName(app)
 		configMap := buildPrometheusConfigMap(app, configMapName)
 		key := types.NamespacedName{Namespace: configMap.Namespace, Name: configMap.Name}
@@ -115,6 +114,11 @@ func configPrometheusMonitoring(ctx context.Context, app *v1beta2.SparkApplicati
 
 	if util.HasMetricsPropertiesFile(app) {
 		app.Spec.SparkConf["spark.metrics.conf"] = *app.Spec.Monitoring.MetricsPropertiesFile
+	}
+
+	// The scrape annotations and the Java agent are only for the Prometheus JMX exporter.
+	if !util.PrometheusMonitoringEnabled(app) {
+		return nil
 	}
 
 	if app.Spec.Monitoring.ExposeDriverMetrics {

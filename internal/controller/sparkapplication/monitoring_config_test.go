@@ -370,6 +370,58 @@ func TestConfigPrometheusMonitoring(t *testing.T) {
 	}
 }
 
+func TestConfigPrometheusMonitoring_WithoutPrometheus(t *testing.T) {
+	tests := []struct {
+		name          string
+		monitoring    v1beta2.MonitoringSpec
+		configMapData map[string]string
+		metricsConf   string
+	}{
+		{
+			name:          "metricsProperties",
+			monitoring:    v1beta2.MonitoringSpec{MetricsProperties: ptr.To("*.sink.graphite.host=graphite")},
+			configMapData: map[string]string{common.MetricsPropertiesKey: "*.sink.graphite.host=graphite"},
+			metricsConf:   "/etc/metrics/conf/metrics.properties",
+		},
+		{
+			name:        "metricsPropertiesFile",
+			monitoring:  v1beta2.MonitoringSpec{MetricsPropertiesFile: ptr.To("/opt/metrics.properties")},
+			metricsConf: "/opt/metrics.properties",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tt.monitoring.ExposeDriverMetrics = true
+			tt.monitoring.ExposeExecutorMetrics = true
+			app := &v1beta2.SparkApplication{
+				ObjectMeta: metav1.ObjectMeta{Name: "app", Namespace: "default"},
+				Spec: v1beta2.SparkApplicationSpec{
+					Executor:   v1beta2.ExecutorSpec{JavaOptions: ptr.To("-XX:+UseG1GC")},
+					Monitoring: &tt.monitoring,
+				},
+			}
+			fakeClient := fake.NewFakeClient()
+			assert.NoError(t, configPrometheusMonitoring(context.TODO(), app, fakeClient))
+
+			configMap := &corev1.ConfigMap{}
+			err := fakeClient.Get(context.TODO(), client.ObjectKey{Namespace: app.Namespace, Name: util.GetPrometheusConfigMapName(app)}, configMap)
+			if tt.configMapData == nil {
+				assert.True(t, errors.IsNotFound(err), "ConfigMap should not be created")
+			} else {
+				assert.NoError(t, err)
+				assert.Equal(t, tt.configMapData, configMap.Data)
+			}
+
+			assert.Equal(t, tt.metricsConf, app.Spec.SparkConf["spark.metrics.conf"])
+			assert.Empty(t, app.Spec.Driver.Annotations)
+			assert.Empty(t, app.Spec.Executor.Annotations)
+			assert.Nil(t, app.Spec.Driver.JavaOptions)
+			assert.Equal(t, "-XX:+UseG1GC", *app.Spec.Executor.JavaOptions)
+		})
+	}
+}
+
 func TestConfigPrometheusMonitoring_UpgradeExistingConfigMapWithoutLabel(t *testing.T) {
 	app := &v1beta2.SparkApplication{
 		ObjectMeta: metav1.ObjectMeta{
