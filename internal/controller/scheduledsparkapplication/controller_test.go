@@ -567,6 +567,28 @@ var _ = Describe("ScheduledSparkApplication concurrency policy", func() {
 	})
 
 	Context("Replace", func() {
+		It("leaves the active run alone when the schedule is being deleted", func(ctx SpecContext) {
+			now := metav1.Now()
+			schedule.DeletionTimestamp = &now
+			schedule.Finalizers = []string{"example.org/cleanup"}
+			schedule.Spec.Schedule = "@hourly"
+			schedule.Spec.ConcurrencyPolicy = v1beta2.ConcurrencyReplace
+			schedule.Status.ScheduleState = v1beta2.ScheduleStateScheduled
+			schedule.Status.NextRun = metav1.NewTime(now.Add(-time.Minute))
+
+			kubeClient := fake.NewClientBuilder().WithScheme(k8sClient.Scheme()).
+				WithObjects(schedule, older).WithStatusSubresource(schedule).Build()
+			r := &Reconciler{client: kubeClient, clock: testingclock.NewFakeClock(now.Time)}
+			result, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(schedule)})
+			Expect(err).NotTo(HaveOccurred())
+
+			runs := &v1beta2.SparkApplicationList{}
+			Expect(kubeClient.List(ctx, runs)).To(Succeed())
+			Expect(runs.Items).To(HaveLen(1))
+			Expect(runs.Items[0].Name).To(Equal(older.Name))
+			Expect(result).To(Equal(reconcile.Result{}))
+		})
+
 		It("kills the most recent unfinished run", func(ctx SpecContext) {
 			schedule.Spec.ConcurrencyPolicy = v1beta2.ConcurrencyReplace
 			kubeClient := fake.NewClientBuilder().WithScheme(k8sClient.Scheme()).WithObjects(older, newer).Build()
