@@ -198,7 +198,7 @@ func GetExecutorLocalVolumeMounts(app *v1beta2.SparkApplication) []corev1.Volume
 	return volumeMounts
 }
 
-func generateName(name, suffix string) string {
+func GenerateName(name, suffix string) string {
 	// Some resource names are used as DNS labels, so must be 63 characters or shorter
 	preferredName := fmt.Sprintf("%s-%s", name, suffix)
 	if len(preferredName) <= 63 {
@@ -212,15 +212,15 @@ func generateName(name, suffix string) string {
 }
 
 func GetDefaultUIServiceName(app *v1beta2.SparkApplication) string {
-	return generateName(app.Name, "ui-svc")
+	return GenerateName(app.Name, "ui-svc")
 }
 
 func GetDefaultUIIngressName(app *v1beta2.SparkApplication) string {
-	return generateName(app.Name, "ui-ingress")
+	return GenerateName(app.Name, "ui-ingress")
 }
 
 func GetDriverIngressServiceName(app *v1beta2.SparkApplication, port int32) string {
-	return generateName(app.Name, fmt.Sprintf("driver-%d", port))
+	return GenerateName(app.Name, fmt.Sprintf("driver-%d", port))
 }
 
 func GetResourceLabels(app *v1beta2.SparkApplication) map[string]string {
